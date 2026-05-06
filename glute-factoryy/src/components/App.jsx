@@ -1,6 +1,6 @@
 import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo } from "react";
 
-const APP_VERSION = "6.0";
+const APP_VERSION = "6.0.1";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── SUPABASE CONFIG (v2.0) ───────────────────────────────────────────────────
@@ -287,6 +287,8 @@ const computePaymentSplit = (amount, isFirstPayment, captadorId, entrenadorId, o
   amount = parseFloat(amount) || 0;
   const cfg = overridePcts || getPaymentConfig();
   const appPct      = (overridePcts?.app_pct ?? cfg.app_pct ?? 5) / 100;
+  // company + pool should sum to 100% (validated in the config UI). We use company_pct
+  // as the source of truth and derive pool as the complement so totals always close.
   const companyPct  = (overridePcts?.company_pct ?? cfg.company_pct ?? 50) / 100;
   // Accept either explicit captador/entrenador % overrides or use global by isFirstPayment
   let captadorPct, entrenadorPct;
@@ -302,8 +304,9 @@ const computePaymentSplit = (amount, isFirstPayment, captadorId, entrenadorId, o
   }
 
   const app = +(amount * appPct).toFixed(2);
-  const afterApp = amount - app;
+  const afterApp = +(amount - app).toFixed(2);
   const company = +(afterApp * companyPct).toFixed(2);
+  // adminPool is the rest after company so app + company + pool = amount exactly
   const adminPool = +(afterApp - company).toFixed(2);
   // Captador and entrenador % are applied OVER the admin pool
   const captador = +(adminPool * captadorPct).toFixed(2);
@@ -2665,15 +2668,15 @@ const AdminPaymentSummary = ({ onBack, db }) => {
             <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 12 }}>💸 REPARTO GENERAL</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: t.textSub }}>Desarrollo app (5%)</span>
+                <span style={{ color: t.textSub }}>Desarrollo app</span>
                 <strong style={{ color: t.text }}>{totalApp} tk</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: t.textSub }}>Glute Factoryy (50% del 95%)</span>
+                <span style={{ color: t.textSub }}>Glute Factoryy</span>
                 <strong style={{ color: t.text }}>{totalCompany} tk</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", borderTop: `1px solid ${t.border}`, paddingTop: 8, marginTop: 4 }}>
-                <span style={{ color: t.text, fontWeight: 700 }}>Pool admins (50% del 95%)</span>
+                <span style={{ color: t.text, fontWeight: 700 }}>Pool admins</span>
                 <strong style={{ color: t.accent }}>{totalAdminPool} tk</strong>
               </div>
             </div>
@@ -3732,21 +3735,21 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <span style={{ color: t.textSub }}>Desarrollo app (5%)</span>
+            <span style={{ color: t.textSub }}>Desarrollo app ({split.pctsUsed.app_pct}%)</span>
             <strong style={{ color: t.text }}>{split.app} tk</strong>
           </div>
           <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <span style={{ color: t.textSub }}>Glute Factoryy (50%)</span>
+            <span style={{ color: t.textSub }}>Glute Factoryy ({split.pctsUsed.company_pct}%)</span>
             <strong style={{ color: t.text }}>{split.company} tk</strong>
           </div>
           <div style={{ borderTop: `1px solid ${t.border}`, paddingTop: 6, marginTop: 4 }}>
-            <div style={{ fontSize: 10, color: t.textDim, fontWeight: 700, marginBottom: 4 }}>POOL ADMINS ({split.adminPool} tk)</div>
+            <div style={{ fontSize: 10, color: t.textDim, fontWeight: 700, marginBottom: 4 }}>POOL ADMINS ({split.adminPool} tk · {(100 - split.pctsUsed.company_pct).toFixed(0)}%)</div>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <span style={{ color: t.textSub }}>👋 Captador {assign.captador_id ? `(${adminName(assign.captador_id)})` : "(sin asignar)"}</span>
+              <span style={{ color: t.textSub }}>👋 Captador ({split.pctsUsed.captador_pct}%) {assign.captador_id ? `· ${adminName(assign.captador_id)}` : "(sin asignar)"}</span>
               <strong style={{ color: t.text }}>{split.captador} tk</strong>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
-              <span style={{ color: t.textSub }}>👨‍🏫 Entrenador {assign.entrenador_id ? `(${adminName(assign.entrenador_id)})` : "(sin asignar)"}</span>
+              <span style={{ color: t.textSub }}>👨‍🏫 Entrenador ({split.pctsUsed.entrenador_pct}%) {assign.entrenador_id ? `· ${adminName(assign.entrenador_id)}` : "(sin asignar)"}</span>
               <strong style={{ color: t.text }}>{split.entrenador} tk</strong>
             </div>
           </div>
