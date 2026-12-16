@@ -1306,6 +1306,9 @@ const ClientApp = () => {
 };
 
 const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire, hasQuestionnaire }) => {
+  const { subscriptions } = useApp();
+  const mySub = (subscriptions || []).find(x => x.client_id === client.id);
+  const fmtD = ds => ds ? new Date(ds + "T00:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" }) : "—";
   const lastW = weights.slice(-1)[0];
   const prevW = weights.slice(-2,-1)[0];
   const diff  = lastW && prevW ? (lastW.weight - prevW.weight).toFixed(1) : null;
@@ -1347,6 +1350,23 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
             </button>
           </div>
         </div>
+      )}
+
+      {/* Cuota y renovación */}
+      {mySub && (
+        <Card accent>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 3 }}>💰 TU CUOTA{mySub.plan_type ? ` · ${PLAN_LABELS[mySub.plan_type] || mySub.plan_type}` : ""}</div>
+              <div style={{ fontSize: 22, fontWeight: 900, color: t.text }}>{mySub.price ?? "—"} €</div>
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, marginBottom: 3 }}>PRÓXIMA RENOVACIÓN</div>
+              <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>{fmtD(mySub.next_renewal_date)}</div>
+              {mySub.last_payment_date && <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Último pago: {fmtD(mySub.last_payment_date)}</div>}
+            </div>
+          </div>
+        </Card>
       )}
 
       {/* Goal banner */}
@@ -1507,8 +1527,24 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
 // ─── CRoutine — client routine view ──────────────────────────────────────────
 const CRoutine = ({ routine }) => {
   const [selectedDay, setSelectedDay] = useState(null);
-  // Empty state — no routine yet, or routine with no days
+  const pdfCard = routine && routine.pdf_url ? (
+    <Card accent style={{ marginBottom: 16 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(229,140,196,0.18)", border: "1.5px solid rgba(229,140,196,0.4)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>📄</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: t.text }}>Tu rutina en PDF</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{routine.pdf_name || "rutina.pdf"}</div>
+        </div>
+      </div>
+      <a href={routine.pdf_url} target="_blank" rel="noopener noreferrer"
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 14, background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 12, padding: "13px 22px", fontSize: 15, fontWeight: 700, textDecoration: "none", boxShadow: `0 4px 16px ${t.accentGlow}` }}>
+        Ver mi rutina (PDF)
+      </a>
+    </Card>
+  ) : null;
+  // Empty state — no routine yet, or routine with no days (PDF-only routine shows just the PDF)
   if (!routine || !routine.days || routine.days.length === 0) {
+    if (pdfCard) return <div>{pdfCard}</div>;
     return (
       <Card style={{ textAlign: "center", padding: "40px 20px" }}>
         <div style={{ fontSize: 48, marginBottom: 14 }}>💪</div>
@@ -1536,6 +1572,7 @@ const CRoutine = ({ routine }) => {
   // Day list view
   return (
     <div>
+      {pdfCard}
       <div style={{ marginBottom: 18 }}>
         <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>{routine.name}</div>
         <div style={{ fontSize: 12, color: t.textDim, marginTop: 2 }}>{routine.days.length} días de entrenamiento</div>
@@ -3429,6 +3466,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     price: existingSub.price || PLAN_PRICES[existingSub.plan_type] || 50,
     start_date: existingSub.start_date || today,
     last_payment_date: existingSub.last_payment_date || today,
+    amount: existingSub.price || PLAN_PRICES[existingSub.plan_type] || 50,
+    next_renewal_date: existingSub.next_renewal_date || "",
     paid_to: "",
     payment_method: "",
   } : {
@@ -3436,6 +3475,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     price: PLAN_PRICES.mensual,
     start_date: today,
     last_payment_date: today,
+    amount: PLAN_PRICES.mensual,
+    next_renewal_date: "",
     paid_to: "",
     payment_method: "",
   });
@@ -3459,9 +3500,9 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   }, [client.id]);
 
   const setField = (k, v) => setForm(p => ({ ...p, [k]: v }));
-  const onPlanChange = pt => setForm(p => ({ ...p, plan_type: pt, price: PLAN_PRICES[pt] || p.price }));
+  const onPlanChange = pt => setForm(p => ({ ...p, plan_type: pt })); // la cuota personalizada no se sobrescribe
 
-  const next_renewal = calcNextRenewal(form.start_date, form.plan_type);
+  const next_renewal = form.next_renewal_date || calcNextRenewal(form.last_payment_date || form.start_date, form.plan_type);
 
   const adminName = id => (admins.find(a => a.id === id)?.name) || "—";
 
@@ -3497,13 +3538,14 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       const periodEnd = calcNextRenewal(periodStart, form.plan_type);
 
       // Compute split with current global config to get percentages
-      const split = computePaymentSplit(parseFloat(form.price) || 0, isFirst, assign.captador_id, assign.entrenador_id);
+      const payAmount = parseFloat(form.amount) || parseFloat(form.price) || 0;
+      const split = computePaymentSplit(payAmount, isFirst, assign.captador_id, assign.entrenador_id);
 
       // Insert payment history with split percentages persisted (immutable history)
       await sb.insert("payment_history", {
         client_id: client.id,
         plan_type: form.plan_type,
-        amount: parseFloat(form.price) || 0,
+        amount: payAmount,
         payment_date: form.last_payment_date,
         period_start: periodStart,
         period_end: periodEnd,
@@ -3538,6 +3580,14 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     setSaving(false);
   };
 
+  const deletePayment = async (pay) => {
+    if (!confirm(`¿Borrar el pago del ${fmtDate(pay.payment_date)} de ${pay.amount} €? La fecha de renovación no se recalcula sola.`)) return;
+    try {
+      await sb.remove("payment_history", "id", pay.id);
+      setHistory(h => h.filter(x => x.id !== pay.id));
+    } catch { alert("Error al borrar el pago"); }
+  };
+
   const cancelSub = async () => {
     if (!confirm(`¿Cancelar la suscripción de ${client.name}? El historial de pagos se conservará.`)) return;
     try {
@@ -3555,7 +3605,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   };
 
   const isFirstPayment = history.length === 0;
-  const split = computePaymentSplit(form.price, isFirstPayment, assign.captador_id, assign.entrenador_id);
+  const split = computePaymentSplit(parseFloat(form.amount) || form.price, isFirstPayment, assign.captador_id, assign.entrenador_id);
 
   // Save assignments to clients table + sync local db so other views update too.
   // Called automatically when modality / captador / entrenador change.
@@ -3666,7 +3716,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
         {/* Price */}
         <div style={{ marginBottom: 14 }}>
-          <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>PRECIO (TOKENS)</div>
+          <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>CUOTA PERSONALIZADA (€)</div>
           <input type="number" value={form.price} onChange={e => setField("price", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
         </div>
@@ -3683,6 +3733,22 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>FECHA DEL PAGO</div>
           <input type="date" value={form.last_payment_date} onChange={e => setField("last_payment_date", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
+        </div>
+
+        {/* Importe del pago a registrar */}
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>IMPORTE DEL PAGO (€)</div>
+          <input type="number" value={form.amount} onChange={e => setField("amount", e.target.value)}
+            style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
+          <div style={{ fontSize: 11, color: t.textDim, marginTop: 4 }}>Por defecto, su cuota. Cámbialo si este pago es distinto.</div>
+        </div>
+
+        {/* Próxima renovación editable */}
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>PRÓXIMA RENOVACIÓN</div>
+          <input type="date" value={form.next_renewal_date || next_renewal} onChange={e => setField("next_renewal_date", e.target.value)}
+            style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
+          <div style={{ fontSize: 11, color: t.textDim, marginTop: 4 }}>Al registrar un pago avanza según el plan (+{PLAN_MONTHS[form.plan_type] || 1} mes/es). Puedes ajustarla a mano y guardar sin registrar pago.</div>
         </div>
 
         {/* Paid to */}
@@ -3761,11 +3827,9 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         <Btn onClick={registerPayment} disabled={saving}>
           {saving ? "Guardando..." : (existingSub ? "✓ Marcar como pagado (renovar)" : "✓ Registrar pago y activar")}
         </Btn>
-        {existingSub && (
-          <Btn onClick={saveSubscription} variant="ghost" disabled={saving}>
-            Solo guardar cambios (sin registrar pago)
-          </Btn>
-        )}
+        <Btn onClick={saveSubscription} variant="ghost" disabled={saving}>
+          Solo guardar cuota y fechas (sin registrar pago)
+        </Btn>
         {existingSub && (
           <Btn onClick={cancelSub} variant="ghost" style={{ color: t.danger }}>
             Cancelar suscripción
@@ -3795,7 +3859,13 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
                     </div>
                   )}
                 </div>
-                <div style={{ fontSize: 14, fontWeight: 900, color: t.accent }}>{p.amount} tk</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ fontSize: 14, fontWeight: 900, color: t.accent }}>{p.amount} €</div>
+                  <button onClick={() => deletePayment(p)} title="Borrar pago"
+                    style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <Icon n="trash" s={13}/>
+                  </button>
+                </div>
               </div>
             </Card>
           ))}
@@ -3997,7 +4067,7 @@ const AdminLibrary = ({ onBack, onRoutineTpls, onExercises, onBaseDiets, onFoods
       </button>
 
       <div style={{ fontSize: 22, fontWeight: 900, color: t.text, marginBottom: 4 }}>📚 Biblioteca</div>
-      <div style={{ fontSize: 13, color: t.textSub, marginBottom: 24 }}>Recursos reutilizables para crear rutinas y dietas.</div>
+      <div style={{ fontSize: 13, color: t.textSub, marginBottom: 24 }}>Recursos reutilizables para crear rutinas.</div>
 
       {/* Rutinas y ejercicios */}
       <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>RUTINAS Y EJERCICIOS</div>
@@ -4006,16 +4076,7 @@ const AdminLibrary = ({ onBack, onRoutineTpls, onExercises, onBaseDiets, onFoods
         {tile("💪", "Ejercicios personalizados", "Tu biblioteca de ejercicios custom", onExercises)}
       </div>
 
-      {/* Dietas y alimentos */}
-      <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>DIETAS Y ALIMENTOS</div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {tile("🍴", "Dietas base", "Plantillas Mujer 1800 / Hombre 3000 kcal", onBaseDiets)}
-        {tile("🍽️", "Alimentos personalizados", "Tu base de datos de alimentos custom", onFoods)}
-      </div>
 
-      <div style={{ marginTop: 24, padding: "12px 14px", background: t.bgElevated, borderRadius: 10, fontSize: 11, color: t.textDim, lineHeight: 1.5 }}>
-        💡 <strong style={{ color: t.textSub }}>Plantillas de dietas</strong> (guardar/cargar) están dentro del editor de dieta de cada cliente.
-      </div>
     </div>
   );
 };
@@ -5869,6 +5930,9 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
   const [showTplList, setShowTplList] = useState(false);
   const [myTemplates, setMyTemplates] = useState([]);
   const [loadingBase, setLoadingBase] = useState(false);
+  const [pdfUploading, setPdfUploading] = useState(false);
+  const [pdfError, setPdfError] = useState("");
+  const pdfInputRef = useRef(null);
   useEffect(() => { setR(init||{name:"",days:[]}); setSaved(false); }, [client?.id, templateRow?.id]);
 
   const save = async () => {
@@ -5895,6 +5959,53 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
     setDb(p=>({...p,routines:{...p.routines,[client.id]:r}}));
     setSaved(true); setTimeout(()=>setSaved(false),2000);
     await sb.upsert("client_data", { client_id: client.id, routine_json: r, updated_at: new Date().toISOString() });
+  };
+
+  // ─── Rutina en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta rutinas/) ───
+  const persistRoutine = async (nextRoutine) => {
+    setR(nextRoutine);
+    setDb(p=>({...p,routines:{...p.routines,[client.id]:nextRoutine}}));
+    await sb.upsert("client_data", { client_id: client.id, routine_json: nextRoutine, updated_at: new Date().toISOString() });
+  };
+  const uploadRoutinePdf = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") { setPdfError("Solo se aceptan archivos PDF."); return; }
+    if (file.size > 20 * 1024 * 1024) { setPdfError("El PDF pesa más de 20 MB."); return; }
+    setPdfError(""); setPdfUploading(true);
+    try {
+      const path = `rutinas/${client.id}/rutina-${Date.now()}.pdf`;
+      const res = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        method: "POST",
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
+        body: file,
+      }, 120000);
+      if (!res.ok) { const errText = await res.text(); throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`); }
+      const pdfUrl = `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
+      await persistRoutine({ ...r, name: r.name || "Rutina", days: r.days || [], pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
+      setSaved(true); setTimeout(()=>setSaved(false),2000);
+    } catch (err) {
+      setPdfError("No se pudo subir el PDF. " + (err?.message || ""));
+      logError("routine_pdf.upload", err?.message || String(err), `client=${client.id}`, err?.stack || "");
+    } finally { setPdfUploading(false); }
+  };
+  const removeRoutinePdf = async () => {
+    if (!r.pdf_url) return;
+    if (!confirm("¿Quitar el PDF de rutina asignado? La clienta dejará de verlo.")) return;
+    setPdfError("");
+    try {
+      const marker = "/storage/v1/object/public/checkin-photos/";
+      const idx = r.pdf_url.indexOf(marker);
+      if (idx >= 0) {
+        const path = r.pdf_url.slice(idx + marker.length);
+        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+          method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
+        }, 30000);
+      }
+    } catch {}
+    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = r;
+    await persistRoutine({ ...rest, days: rest.days || [] });
   };
   const addDay = () => setR(r=>({...r,days:[...r.days,{id:`d${Date.now()}`,name:"Nuevo Día",coachTip:"",exercises:[]}]}));
   const rmDay  = i => setR(r=>({...r,days:r.days.filter((_,j)=>j!==i)}));
@@ -5995,7 +6106,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
         return;
       }
       const cloned = cloneWithNewIds({ ...baseRt, name: baseRt.name || rows[0].name });
-      setR(cloned);
+      setR(prev => ({ ...cloned, pdf_url: prev.pdf_url, pdf_name: prev.pdf_name, pdf_uploaded_at: prev.pdf_uploaded_at }));
     } catch (e) {
       alert("Error al cargar la rutina base: " + (e?.message || "desconocido"));
       logError("routine.load_base", e?.message || String(e), `gender=${gender}`, e?.stack || "");
@@ -6021,7 +6132,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       if (!confirm(`Esto sustituirá la rutina actual con la plantilla "${tpl.name}". ¿Continuar?`)) return;
     }
     const cloned = cloneWithNewIds(tpl.routine_json || { name: tpl.name, days: [] });
-    setR({ ...cloned, name: cloned.name || tpl.name });
+    setR(prev => ({ ...cloned, name: cloned.name || tpl.name, pdf_url: prev.pdf_url, pdf_name: prev.pdf_name, pdf_uploaded_at: prev.pdf_uploaded_at }));
     setShowTplList(false);
   };
 
@@ -6166,7 +6277,51 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       )}
 
       {/* Word importer */}
-      {!templateMode && <WordImporter onImport={imported => setR(imported)}/>}
+      {!templateMode && <WordImporter onImport={imported => setR(prev => ({ ...imported, pdf_url: prev.pdf_url, pdf_name: prev.pdf_name, pdf_uploaded_at: prev.pdf_uploaded_at }))}/>}
+
+
+      {/* Rutina en PDF */}
+      {!templateMode && (
+      <div style={{ background: t.bgCard, border: `1.5px solid ${r.pdf_url ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 14, padding: "14px 16px", marginBottom: 16 }}>
+        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>📄 RUTINA EN PDF</div>
+        {r.pdf_url ? (
+          <div>
+            <div style={{ fontSize: 13, color: t.text, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.pdf_name || "rutina.pdf"}</div>
+            {r.pdf_uploaded_at && (
+              <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
+                Subido el {new Date(r.pdf_uploaded_at).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" })}
+              </div>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
+              <a href={r.pdf_url} target="_blank" rel="noopener noreferrer"
+                style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 10, padding: "10px", fontSize: 12, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
+                Ver PDF
+              </a>
+              <button onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={pdfUploading}
+                style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px", cursor: pdfUploading ? "not-allowed" : "pointer", color: t.text, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1 }}>
+                {pdfUploading ? "Subiendo…" : "Sustituir PDF"}
+              </button>
+              <button onClick={removeRoutinePdf} disabled={pdfUploading}
+                style={{ background: t.dangerAlpha, border: "1.5px solid rgba(224,90,90,0.2)", borderRadius: 10, padding: "10px", cursor: pdfUploading ? "not-allowed" : "pointer", color: t.danger, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1 }}>
+                Quitar PDF
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div style={{ fontSize: 12, color: t.textSub, marginBottom: 12, lineHeight: 1.5 }}>
+              Sube la rutina en PDF y la clienta la verá en su apartado de rutina.
+            </div>
+            <button onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={pdfUploading}
+              style={{ width: "100%", background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border: "none", borderRadius: 12, padding: "13px 22px", cursor: pdfUploading ? "not-allowed" : "pointer", color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1, boxShadow: `0 4px 16px ${t.accentGlow}` }}>
+              {pdfUploading ? "Subiendo PDF…" : "Subir rutina en PDF"}
+            </button>
+          </div>
+        )}
+        {pdfError && <div style={{ fontSize: 12, color: t.danger, marginTop: 10, lineHeight: 1.5 }}>{pdfError}</div>}
+        <input ref={pdfInputRef} type="file" accept="application/pdf,.pdf" onChange={uploadRoutinePdf} style={{ display: "none" }}/>
+      </div>
+      )}
 
       <Field label="NOMBRE DE LA RUTINA" value={r.name} onChange={v=>setR(r=>({...r,name:v}))}/>
       {r.days.map((day,di)=>(
@@ -7070,56 +7225,6 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
 
   return (
     <div>
-      {/* Template selector overlay */}
-      {showTplList && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
-          <div style={{ maxWidth: 430, width: "100%", margin: "0 auto" }}>
-            <button onClick={() => setShowTplList(false)}
-              style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
-              <Icon n="back" s={16}/> Cerrar
-            </button>
-            <div style={{ fontSize: 20, fontWeight: 900, color: t.text, marginBottom: 4 }}>📂 Mis plantillas</div>
-            <div style={{ fontSize: 13, color: t.textSub, marginBottom: 20 }}>
-              {client.gender ? `Filtradas para ${client.gender === "male" ? "hombre" : "mujer"}` : "Sin filtro de género"}
-            </div>
-            {myTemplates.length === 0 && (
-              <Empty icon="food" text="No hay plantillas guardadas aún. Crea una desde cualquier dieta con el botón 💾"/>
-            )}
-            {myTemplates.map(tpl => (
-              <Card key={tpl.id} style={{ marginBottom: 10 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <div style={{ width: 40, height: 40, borderRadius: 10, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>
-                    {tpl.gender === "female" ? "♀" : tpl.gender === "male" ? "♂" : "⚥"}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>{tpl.name}</div>
-                    <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
-                      {tpl.diet_json?.meals?.length || 0} comidas · por {tpl.created_by_name || "admin"}
-                    </div>
-                  </div>
-                  <button onClick={() => applyTemplate(tpl)}
-                    style={{ background: t.accent, color: "white", border: "none", borderRadius: 8, padding: "8px 12px", cursor: "pointer", fontSize: 11, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap" }}>
-                    Usar
-                  </button>
-                  <button onClick={() => deleteTemplate(tpl.id, tpl.name)}
-                    style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <Icon n="trash" s={13}/>
-                  </button>
-                </div>
-              </Card>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Diet name */}
-      <Field label="NOMBRE DE LA DIETA" value={d.name} onChange={v=>setD(p=>({...p,name:v}))}/>
-
-      {/* Recommendations / notes */}
-      <Field label="📝 RECOMENDACIONES Y PAUTAS" value={d.notes || ""} onChange={v=>setD(p=>({...p,notes:v}))}
-        multiline rows={4}
-        placeholder="Ej: Beber 2-3L de agua al día. Cenar 2h antes de dormir. Post-entreno dentro de los 45min. Pesar alimentos en crudo..."/>
-
       {/* Dieta en PDF */}
       <div style={{ background: t.bgCard, border: `1.5px solid ${d.pdf_url ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 14, padding: "14px 16px", marginBottom: 16 }}>
         <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>📄 DIETA EN PDF</div>
@@ -7159,210 +7264,6 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
         )}
         {pdfError && <div style={{ fontSize: 12, color: t.danger, marginTop: 10, lineHeight: 1.5 }}>{pdfError}</div>}
         <input ref={pdfInputRef} type="file" accept="application/pdf,.pdf" onChange={uploadDietPdf} style={{ display: "none" }}/>
-      </div>
-
-      {/* Template actions */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
-        <button onClick={loadTemplates}
-          style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: t.text, fontSize: 12, fontWeight: 700, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
-          📂 Mis plantillas
-        </button>
-        <button onClick={saveAsTemplate}
-          style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: t.text, fontSize: 12, fontWeight: 700, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
-          💾 Guardar plantilla
-        </button>
-      </div>
-
-      {/* Generate base diet buttons — based on client gender */}
-      <div style={{ marginBottom: 16, display: "grid", gridTemplateColumns: client.gender ? "1fr" : "1fr 1fr", gap: 8 }}>
-        {(!client.gender || client.gender === "female") && (
-          <button onClick={generateBase1800}
-            style={{ background: `linear-gradient(135deg, #e05a8a, #c04070)`, border: "none", borderRadius: 12, padding: "12px 10px", cursor: "pointer", color: "white", fontSize: 13, fontWeight: 800, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, boxShadow: `0 4px 14px rgba(224,90,138,0.3)`, lineHeight: 1.3 }}>
-            ♀ Dieta Base Mujer · 1800 kcal
-          </button>
-        )}
-        {(!client.gender || client.gender === "male") && (
-          <button onClick={generateBase3000}
-            style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border: "none", borderRadius: 12, padding: "12px 10px", cursor: "pointer", color: "white", fontSize: 13, fontWeight: 800, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, boxShadow: `0 4px 14px ${t.accentGlow}`, lineHeight: 1.3 }}>
-            ♂ Dieta Base Hombre · 3000 kcal
-          </button>
-        )}
-      </div>
-      {!client.gender && <div style={{ fontSize: 11, color: t.textDim, marginTop: -10, marginBottom: 14, textAlign: "center" }}>⚠️ El cliente no ha indicado su género aún</div>}
-
-      {/* AUTO-CALCULATED TOTALS */}
-      <div style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 14, padding: "14px 16px", marginBottom: 16 }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 4 }}>MACROS TOTALES (Opción A)</div>
-        <div style={{ fontSize: 10, color: t.textDim, marginBottom: 10 }}>Calculados con la primera opción de cada comida</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 6, textAlign: "center" }}>
-          {[["🔥","Kcal",totals.kcal,""],["💪","Prot",totals.prot,"g"],["🌾","Carbs",totals.carb,"g"],["🥑","Grasas",totals.fat,"g"]].map(([ico,lbl,val,unit]) => (
-            <div key={lbl} style={{ background: t.bgElevated, borderRadius: 10, padding: "10px 4px" }}>
-              <div style={{ fontSize: 16 }}>{ico}</div>
-              <div style={{ fontSize: 17, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{val}{unit}</div>
-              <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700 }}>{lbl}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <Sep/>
-
-      {/* Meals */}
-      {(d.meals || []).map(meal => {
-        const isOpen = openMeal === meal.id;
-        // Calculate meal totals — only first option (A) of each section
-        let mKcal = 0, mProt = 0, mCarb = 0, mFat = 0;
-        meal.sections?.forEach(s => {
-          const firstItem = s.items?.[0];
-          if (firstItem?.macros) {
-            mKcal += +firstItem.macros.kcal || 0;
-            mProt += +firstItem.macros.prot || 0;
-            mCarb += +firstItem.macros.carb || 0;
-            mFat  += +firstItem.macros.fat  || 0;
-          }
-        });
-
-        return (
-          <div key={meal.id} style={{ border: `1.5px solid ${isOpen ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 14, marginBottom: 10, overflow: "hidden" }}>
-            {/* Meal header */}
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", background: isOpen ? "rgba(229,140,196,0.06)" : "transparent" }}>
-              <button onClick={() => setOpenMeal(isOpen ? null : meal.id)}
-                style={{ flex: 1, background: "none", border: "none", cursor: "pointer", textAlign: "left", fontFamily: "inherit", display: "flex", alignItems: "center", gap: 10 }}>
-                <div style={{ color: isOpen ? t.accent : t.textDim, transition: "transform 0.2s", transform: isOpen ? "rotate(180deg)" : "none" }}><Icon n="down" s={15}/></div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: t.text }}>{meal.title}</div>
-                  {mKcal > 0 && <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>🔥 {Math.round(mKcal)} kcal · 💪 {mProt.toFixed(0)}g · 🌾 {mCarb.toFixed(0)}g · 🥑 {mFat.toFixed(0)}g</div>}
-                </div>
-              </button>
-              <button onClick={() => rmMeal(meal.id)} style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, padding: "0 10px", height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center" }}><Icon n="trash" s={13}/></button>
-            </div>
-
-            {isOpen && (
-              <div style={{ padding: "0 14px 14px" }}>
-                {/* Meal basic fields */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
-                  <div>
-                    <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>TÍTULO</div>
-                    <input value={meal.title} onChange={e => updMeal(meal.id, "title", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
-                  </div>
-                  <div>
-                    <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>SUBTÍTULO</div>
-                    <input value={meal.subtitle || ""} onChange={e => updMeal(meal.id, "subtitle", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
-                  </div>
-                  <div>
-                    <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>HORA</div>
-                    <input value={meal.time || ""} onChange={e => updMeal(meal.id, "time", e.target.value)} placeholder="14:00" style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
-                  </div>
-                </div>
-
-                {/* Sections: Protein / Carbs / Fat / Veggies / Fruits — always show all 5 */}
-                {(() => {
-                  const existing = meal.sections || [];
-                  const allTypes = ["protein", "carbs", "fat", "veggies", "fruits"];
-                  return allTypes.map(typ => {
-                    const found = existing.find(s => s.type === typ);
-                    if (found) return found;
-                    return { id: `s-${typ}-${meal.id}-placeholder`, type: typ, title: secConfig[typ].label.replace(/^[^\s]+\s/, ""), items: [], _placeholder: true };
-                  });
-                })().map(sec => {
-                  const cfg = secConfig[sec.type] || secConfig.protein;
-                  const foodOptions = ALL_FOODS.filter(f => f.cat === cfg.cat);
-                  const letters = ["A","B","C","D","E","F","G","H"];
-                  return (
-                    <div key={sec.id} style={{ background: "rgba(255,255,255,0.02)", border: `1px solid ${cfg.border}`, borderRadius: 10, padding: 10, marginBottom: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 800, color: cfg.color, marginBottom: 8 }}>{cfg.label}</div>
-
-                      {/* Existing options */}
-                      {(sec.items || []).map((item, idx) => (
-                        <div key={item.id} style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", marginBottom: 8 }}>
-                          {/* Option header */}
-                          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                            <div style={{ background: cfg.color, color: "white", borderRadius: 8, width: 26, height: 26, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 900, flexShrink: 0 }}>{letters[idx] || "?"}</div>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ fontSize: 13, color: t.text, fontWeight: 700 }}>Opción {letters[idx] || "?"}</div>
-                              {item.macros && (
-                                <div style={{ fontSize: 10, color: t.textDim, fontWeight: 500, marginTop: 2 }}>
-                                  Total: {item.macros.kcal} kcal · {item.macros.prot}P · {item.macros.carb}C · {item.macros.fat}G
-                                </div>
-                              )}
-                            </div>
-                            <button onClick={() => rmItem(meal.id, sec.id, item.id)}
-                              style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 28, height: 28, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                              <Icon n="x" s={13}/>
-                            </button>
-                          </div>
-
-                          {/* Render components or single food */}
-                          {item.components && item.components.length > 1 ? (
-                            // Multi-food option
-                            <div>
-                              {item.components.map(comp => (
-                                <div key={comp.id} style={{ background: t.bgElevated, borderRadius: 8, padding: "10px", marginBottom: 6 }}>
-                                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                                    <span style={{ fontSize: 14 }}>{comp.emoji || "🍽️"}</span>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                      <div style={{ fontSize: 12, color: t.text, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{comp.name}</div>
-                                    </div>
-                                    <div style={{ fontSize: 14, fontWeight: 900, color: cfg.color, minWidth: 52, textAlign: "center" }}>{comp.grams}<span style={{ fontSize: 10, color: t.textSub, marginLeft: 2 }}>g</span></div>
-                                    <button onClick={() => rmComponent(meal.id, sec.id, item.id, comp.id)}
-                                      style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, width: 22, height: 22, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                                      <Icon n="x" s={11}/>
-                                    </button>
-                                  </div>
-                                  {/* Stepper buttons for component */}
-                                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr 1fr", gap: 3 }}>
-                                    {[-100, -10, -5, 5, 10, 100].map(step => (
-                                      <button key={step} onClick={() => updComponentGrams(meal.id, sec.id, item.id, comp.id, Math.max(0, (comp.grams || 100) + step))}
-                                        style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 6, padding: "6px 2px", cursor: "pointer", color: step > 0 ? cfg.color : t.textSub, fontSize: 11, fontWeight: 800, fontFamily: "inherit" }}>
-                                        {step > 0 ? `+${step}` : step}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            // Single food (legacy)
-                            <>
-                              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                                <span style={{ fontSize: 15 }}>{item.emoji || "🍽️"}</span>
-                                <span style={{ fontSize: 13, color: t.text, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
-                              </div>
-                              {/* Grams display */}
-                              <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 16px", textAlign: "center", marginBottom: 8 }}>
-                                <div style={{ fontSize: 20, fontWeight: 900, color: cfg.color, letterSpacing: "-0.02em" }}>{item.grams || 100}<span style={{ fontSize: 12, color: t.textSub, fontWeight: 700, marginLeft: 3 }}>g</span></div>
-                              </div>
-                              {/* Stepper buttons: −100 / −10 / −5 | +5 / +10 / +100 */}
-                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr 1fr", gap: 4 }}>
-                                {[-100, -10, -5, 5, 10, 100].map(step => (
-                                  <button key={step} onClick={() => updItemGrams(meal.id, sec.id, item.id, Math.max(0, (item.grams || 100) + step))}
-                                    style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, padding: "8px 2px", cursor: "pointer", color: step > 0 ? cfg.color : t.textSub, fontSize: 12, fontWeight: 800, fontFamily: "inherit" }}>
-                                    {step > 0 ? `+${step}` : step}
-                                  </button>
-                                ))}
-                              </div>
-                            </>
-                          )}
-
-                          {/* Add another food to this option */}
-                          <AddComponentSelector foods={foodOptions} onAdd={(food, grams) => addComponentToItem(meal.id, sec.id, item.id, food, grams)} accentColor={cfg.color}/>
-                        </div>
-                      ))}
-
-                      {/* Add new option */}
-                      <FoodSelector foods={foodOptions} onAdd={(food, grams) => addFoodItem(meal.id, sec.id, food, grams)} accentColor={cfg.color} nextLetter={letters[sec.items?.length || 0] || "?"}/>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })}
-
-      <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
-        <Btn onClick={addMeal} variant="ghost" size="sm"><Icon n="plus" s={14}/> Comida</Btn>
-        <SaveBtn onSave={save} saved={saved}/>
       </div>
     </div>
   );
