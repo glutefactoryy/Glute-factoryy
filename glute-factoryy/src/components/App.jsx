@@ -646,6 +646,21 @@ const GlobalStyles = () => (
     html, body { height: 100%; overscroll-behavior: none; overflow-x: hidden; }
     img { max-width: 100%; }
     button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid ${t.accent}; outline-offset: 2px; }
+    /* Sistema de botones: cristal, borde luminoso y respuesta táctil */
+    button { touch-action: manipulation; -webkit-user-select: none; user-select: none; transition: transform 0.16s cubic-bezier(0.34,1.4,0.64,1), box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, filter 0.2s ease, opacity 0.15s ease; }
+    @media (hover: hover) {
+      button:not(:disabled):hover { transform: translateY(-1px); filter: brightness(1.08); }
+    }
+    button:not(:disabled):active { transform: scale(0.965); filter: brightness(1.12); }
+    button:disabled { cursor: not-allowed; }
+    .gf-btn { position: relative; overflow: hidden; isolation: isolate; }
+    .gf-btn::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.04) 42%, rgba(255,255,255,0) 60%); pointer-events: none; }
+    .gf-btn::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,0.18) 50%, transparent 70%); transform: translateX(-120%); transition: transform 0.55s ease; pointer-events: none; }
+    @media (hover: hover) { .gf-btn:not(:disabled):hover::after { transform: translateX(120%); } }
+    @media (prefers-reduced-motion: reduce) {
+      button, .gf-btn::after { transition: none; }
+      button:not(:disabled):hover, button:not(:disabled):active { transform: none; }
+    }
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
       background: ${t.bg};
@@ -848,10 +863,10 @@ const GuardBtn = ({ onClick, children, cooldown = 600, allowRapid = false, ...re
 const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, full, style: sx = {}, allowRapid = false, ...rest }) => {
   const [locked, setLocked] = useState(false);
   const vs = {
-    primary: { bg: `linear-gradient(135deg, ${t.accent} 0%, ${t.accentDim} 100%)`, color: "#fff", bd: "none", shadow: `0 4px 16px ${t.accentGlow}` },
-    ghost:   { bg: t.bgElevated, color: t.text, bd: `1.5px solid ${t.borderMid}`, shadow: "none" },
-    danger:  { bg: t.dangerAlpha, color: t.danger, bd: `1.5px solid rgba(224,90,90,0.2)`, shadow: "none" },
-    text:    { bg: "transparent", color: t.accent, bd: "none", shadow: "none" },
+    primary: { bg: `linear-gradient(135deg, ${t.accentLight} 0%, ${t.accent} 45%, ${t.accentDim} 100%)`, color: "#fff", bd: "1px solid rgba(255,255,255,0.28)", shadow: `0 10px 26px rgba(196,90,158,0.38), 0 2px 8px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.35)` },
+    ghost:   { bg: "linear-gradient(160deg, rgba(255,255,255,0.075) 0%, rgba(229,140,196,0.045) 55%, rgba(255,255,255,0.02) 100%)", color: t.text, bd: "1px solid rgba(229,140,196,0.20)", shadow: "0 8px 22px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.09)" },
+    danger:  { bg: "linear-gradient(160deg, rgba(224,90,90,0.16) 0%, rgba(224,90,90,0.07) 100%)", color: t.danger, bd: "1px solid rgba(224,90,90,0.32)", shadow: "0 8px 20px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.07)" },
+    text:    { bg: "transparent", color: t.accent, bd: "1px solid transparent", shadow: "none" },
   };
   const ss = { sm: { p: "8px 16px", fs: 13, mh: 40 }, md: { p: "13px 22px", fs: 15, mh: 48 }, lg: { p: "16px 28px", fs: 16, mh: 54 } };
   const v = vs[variant], s = ss[size];
@@ -863,11 +878,7 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
     try { await onClick(e); } finally { setTimeout(() => setLocked(false), 600); }
   };
   return (
-    <button {...rest} onClick={handleClick} disabled={isDisabled} style={{ background: v.bg, color: v.color, border: v.bd, boxShadow: v.shadow, padding: s.p, minHeight: s.mh, fontSize: s.fs, fontWeight: 700, borderRadius: 12, cursor: isDisabled ? "not-allowed" : "pointer", opacity: isDisabled ? 0.45 : 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, transition: "transform 0.1s, opacity 0.15s", width: full ? "100%" : undefined, letterSpacing: "0.01em", ...sx }}
-      onMouseDown={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(0.97)"; }}
-      onMouseUp={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(1)"; }}
-      onTouchStart={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(0.97)"; }}
-      onTouchEnd={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(1)"; }}
+    <button {...rest} type={rest.type || "button"} className={`gf-btn${rest.className ? " " + rest.className : ""}`} onClick={handleClick} disabled={isDisabled} style={{ background: v.bg, color: v.color, border: v.bd, boxShadow: v.shadow, backdropFilter: variant === "ghost" || variant === "danger" ? "blur(14px) saturate(1.3)" : undefined, WebkitBackdropFilter: variant === "ghost" || variant === "danger" ? "blur(14px) saturate(1.3)" : undefined, padding: s.p, minHeight: s.mh, fontSize: s.fs, fontWeight: 800, borderRadius: size === "sm" ? 13 : 16, cursor: isDisabled ? "not-allowed" : "pointer", opacity: isDisabled ? 0.45 : 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, width: full ? "100%" : undefined, letterSpacing: "0.01em", textShadow: variant === "primary" ? "0 1px 2px rgba(0,0,0,0.18)" : undefined, ...sx }}
     >
       {children}
     </button>
@@ -883,7 +894,7 @@ const Card = ({ children, onClick, style: sx = {}, accent }) => (
     background: accent
       ? `linear-gradient(135deg, rgba(229,140,196,0.1) 0%, ${t.bgCard} 60%)`
       : `linear-gradient(135deg, ${t.bgCard} 0%, #101010 100%)`,
-    borderRadius: 18,
+    borderRadius: 20,
     padding: 18,
     border: `1.5px solid ${accent ? "rgba(229,140,196,0.3)" : t.border}`,
     boxShadow: accent
@@ -1525,7 +1536,7 @@ const ClientApp = () => {
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", display: "flex", flexDirection: "column" }}>
-      <div style={{ flex: 1, overflowY: "auto", paddingBottom: "calc(90px + env(safe-area-inset-bottom, 0px))" }}>
+      <div style={{ flex: 1, overflowY: "auto", paddingBottom: "calc(112px + env(safe-area-inset-bottom, 0px))" }}>
         <div style={{ padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}`, marginBottom: 4 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
@@ -1559,15 +1570,15 @@ const ClientApp = () => {
       </div>
 
       {/* Bottom nav */}
-      <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 430, background: "rgba(10,10,10,0.97)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", borderTop: `1px solid ${t.border}`, display: "flex", paddingTop: 10, paddingBottom: "env(safe-area-inset-bottom, 16px)", zIndex: 100 }}>
+      <div style={{ position: "fixed", bottom: "calc(10px + env(safe-area-inset-bottom, 0px))", left: "50%", transform: "translateX(-50%)", width: "calc(100% - 24px)", maxWidth: 406, background: "linear-gradient(160deg, rgba(255,255,255,0.07) 0%, rgba(20,20,22,0.82) 45%, rgba(229,140,196,0.06) 100%)", backdropFilter: "blur(26px) saturate(1.45)", WebkitBackdropFilter: "blur(26px) saturate(1.45)", border: "1px solid rgba(229,140,196,0.22)", borderRadius: 26, boxShadow: "0 18px 44px rgba(0,0,0,0.55), 0 4px 18px rgba(196,90,158,0.16), inset 0 1px 0 rgba(255,255,255,0.10)", display: "flex", padding: "8px 6px", zIndex: 100 }}>
         {navItems.map(item => {
           const active = tab === item.id;
           return (
-            <button key={item.id} onClick={() => setTab(item.id)} aria-label={item.label} aria-current={active ? "page" : undefined} style={{ flex: 1, minHeight: 52, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "6px 0", fontFamily: "inherit" }}>
-              <div style={{ width: item.primary ? 48 : 44, height: item.primary ? 34 : 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 10, background: active ? t.accentAlpha : (item.primary ? "rgba(229,140,196,0.06)" : "transparent"), border: item.primary ? `1px solid ${active ? "rgba(229,140,196,0.45)" : "rgba(229,140,196,0.18)"}` : "1px solid transparent", transition: "background 0.2s", color: active ? t.accent : (item.primary ? t.textSub : t.textDim) }}>
+            <button key={item.id} type="button" onClick={() => setTab(item.id)} aria-label={item.label} aria-current={active ? "page" : undefined} style={{ flex: 1, minHeight: 54, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: "4px 0", fontFamily: "inherit", borderRadius: 18 }}>
+              <div style={{ width: item.primary ? 50 : 46, height: item.primary ? 34 : 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 999, background: active ? `linear-gradient(135deg, ${t.accentLight} 0%, ${t.accent} 50%, ${t.accentDim} 100%)` : (item.primary ? "rgba(229,140,196,0.08)" : "transparent"), border: `1px solid ${active ? "rgba(255,255,255,0.30)" : (item.primary ? "rgba(229,140,196,0.20)" : "transparent")}`, boxShadow: active ? "0 8px 20px rgba(196,90,158,0.42), inset 0 1px 0 rgba(255,255,255,0.35)" : "none", transition: "background 0.2s, box-shadow 0.2s, color 0.2s", color: active ? "#fff" : (item.primary ? t.textSub : t.textDim) }}>
                 <Icon n={item.icon} s={item.primary ? 22 : 20}/>
               </div>
-              <span style={{ fontSize: item.primary ? 11 : 10, fontWeight: item.primary ? 800 : 700, color: active ? t.accent : (item.primary ? t.textSub : t.textDim), letterSpacing: "0.02em", transition: "color 0.2s" }}>{item.label}</span>
+              <span style={{ fontSize: item.primary ? 11 : 10, fontWeight: active || item.primary ? 800 : 700, color: active ? t.accentLight : (item.primary ? t.textSub : t.textDim), letterSpacing: "0.02em", transition: "color 0.2s" }}>{item.label}</span>
             </button>
           );
         })}
