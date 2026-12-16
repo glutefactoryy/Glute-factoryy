@@ -220,8 +220,8 @@ const validateAll = (checks) => {
   return null;
 };
 
-// ─── PAYMENT CONFIG (editable via UI) ─────────────────────────────────────────
-// Default values that get overridden by payment_config table
+// ─── PRECIOS POR DEFECTO ──────────────────────────────────────────────────────
+// Valores internos por defecto (sin configurador en la interfaz)
 const DEFAULT_PAYMENT_CONFIG = {
   app_pct: 5,
   company_pct: 50,
@@ -236,12 +236,8 @@ const DEFAULT_PAYMENT_CONFIG = {
   price_anual: 480,
 };
 
-// Mutable cache of current config (loaded once at app start, refreshed when admin saves)
-let CURRENT_PAYMENT_CONFIG = { ...DEFAULT_PAYMENT_CONFIG };
-
-const setPaymentConfig = (cfg) => {
-  CURRENT_PAYMENT_CONFIG = { ...DEFAULT_PAYMENT_CONFIG, ...(cfg || {}) };
-};
+// Valores internos por defecto
+const CURRENT_PAYMENT_CONFIG = { ...DEFAULT_PAYMENT_CONFIG };
 
 const getPaymentConfig = () => CURRENT_PAYMENT_CONFIG;
 
@@ -1854,7 +1850,7 @@ const CNotes = ({ client, notes }) => (
 );
 
 // ─── AdminSettings — change password/username ─────────────────────────────────
-const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, onPaymentConfig, isSuperAdmin }) => {
+const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSuperAdmin }) => {
   const { currentUser, db, setDb, setCurrentUser, logout } = useApp();
   const [name, setName] = useState(currentUser.name);
   const [email, setEmail] = useState(currentUser.email);
@@ -1915,17 +1911,6 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, onPay
               <div style={{ flex: 1 }}>
                 <div style={{ fontSize: 14, fontWeight: 700, color: t.text }}>Configuración de pagos</div>
                 <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Destinatarios y formas de pago</div>
-              </div>
-              <Icon n="back" s={16} style={{ transform: "rotate(180deg)", color: t.textDim }}/>
-            </button>
-          )}
-          {onPaymentConfig && (
-            <button onClick={onPaymentConfig}
-              style={{ marginBottom: 8, width: "100%", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
-              <div style={{ width: 40, height: 40, borderRadius: 11, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>📊</div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 14, fontWeight: 700, color: t.text }}>Configuración de reparto</div>
-                <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Porcentajes y precios por defecto</div>
               </div>
               <Icon n="back" s={16} style={{ transform: "rotate(180deg)", color: t.textDim }}/>
             </button>
@@ -3090,213 +3075,6 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
   );
 };
 
-// ─── AdminPaymentConfig — edit split percentages and default prices ───────────
-const AdminPaymentConfig = ({ onBack }) => {
-  const { currentUser, refreshPaymentCfg } = useApp();
-  const [cfg, setCfg] = useState(getPaymentConfig());
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-
-  // Reload from DB on mount
-  useEffect(() => {
-    (async () => {
-      try {
-        const rows = await sb.select("payment_config", "?id=eq.default");
-        if (rows && rows.length > 0) setCfg(rows[0]);
-      } catch {}
-    })();
-  }, []);
-
-  const num = (v, def) => {
-    const n = parseFloat(v);
-    return isNaN(n) ? def : n;
-  };
-
-  const set = (k, v) => setCfg(p => ({ ...p, [k]: v }));
-
-  // Validation: percentages must add up correctly
-  const companyPct = num(cfg.company_pct, 50);
-  const poolPct = num(cfg.pool_pct, 50);
-  const stage2Total = companyPct + poolPct;
-  const firstCapPct = num(cfg.first_captador_pct, 50);
-  const firstEntPct = num(cfg.first_entrenador_pct, 50);
-  const firstStageTotal = firstCapPct + firstEntPct;
-  const renewCapPct = num(cfg.renewal_captador_pct, 25);
-  const renewEntPct = num(cfg.renewal_entrenador_pct, 75);
-  const renewStageTotal = renewCapPct + renewEntPct;
-
-  const canSave = stage2Total === 100 && firstStageTotal === 100 && renewStageTotal === 100;
-
-  const save = async () => {
-    if (!canSave) {
-      alert("Los porcentajes deben sumar 100%. Revisa los valores marcados en rojo.");
-      return;
-    }
-    setSaving(true);
-    try {
-      await sb.upsert("payment_config", {
-        id: "default",
-        app_pct: num(cfg.app_pct, 5),
-        company_pct: companyPct,
-        pool_pct: poolPct,
-        first_captador_pct: firstCapPct,
-        first_entrenador_pct: firstEntPct,
-        renewal_entrenador_pct: renewEntPct,
-        renewal_captador_pct: renewCapPct,
-        price_mensual: num(cfg.price_mensual, 50),
-        price_trimestral: num(cfg.price_trimestral, 135),
-        price_semestral: num(cfg.price_semestral, 250),
-        price_anual: num(cfg.price_anual, 480),
-        updated_by: currentUser?.id,
-        updated_at: new Date().toISOString(),
-      }, "id");
-      refreshPaymentCfg({ ...cfg, app_pct: num(cfg.app_pct, 5), company_pct: companyPct, pool_pct: poolPct, first_captador_pct: firstCapPct, first_entrenador_pct: firstEntPct, renewal_entrenador_pct: renewEntPct, renewal_captador_pct: renewCapPct, price_mensual: num(cfg.price_mensual, 50), price_trimestral: num(cfg.price_trimestral, 135), price_semestral: num(cfg.price_semestral, 250), price_anual: num(cfg.price_anual, 480) });
-      setSaved(true); setTimeout(() => setSaved(false), 2500);
-    } catch (e) {
-      alert("Error al guardar: " + (e?.message || ""));
-    }
-    setSaving(false);
-  };
-
-  // Live simulation with 100 tk
-  const sim = (isFirst) => {
-    const overridePcts = {
-      app_pct: num(cfg.app_pct, 5),
-      company_pct: companyPct,
-      captador_pct: isFirst ? firstCapPct : renewCapPct,
-      entrenador_pct: isFirst ? firstEntPct : renewEntPct,
-    };
-    return computePaymentSplit(100, isFirst, "captador-fake", "entrenador-fake", overridePcts);
-  };
-
-  const numField = (key, def, suffix = "%", small = false) => (
-    <input
-      type="number"
-      value={cfg[key] ?? def}
-      onChange={e => set(key, e.target.value)}
-      style={{
-        width: small ? 60 : 80,
-        background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 8,
-        padding: "8px 10px", color: t.text, fontSize: 14, fontFamily: "inherit",
-        outline: "none", textAlign: "right",
-      }}
-    />
-  );
-
-  const row = (label, key, def) => (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${t.border}` }}>
-      <span style={{ fontSize: 13, color: t.textSub, flex: 1 }}>{label}</span>
-      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-        {numField(key, def)}
-        <span style={{ fontSize: 12, color: t.textDim, fontWeight: 700 }}>%</span>
-      </div>
-    </div>
-  );
-
-  return (
-    <div>
-      <button onClick={onBack} style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
-        <Icon n="back" s={16}/> Volver
-      </button>
-
-      <div style={{ fontSize: 22, fontWeight: 900, color: t.text, marginBottom: 4 }}>💼 Configuración de reparto</div>
-      <div style={{ fontSize: 13, color: t.textSub, marginBottom: 22 }}>Ajusta porcentajes y precios. Los pagos antiguos mantienen los valores que tenían cuando se registraron.</div>
-
-      {/* PASO 1 */}
-      <Card style={{ marginBottom: 14 }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>PASO 1 — DEL TOTAL COBRADO</div>
-        {row("📱 Desarrollo de la app", "app_pct", 5)}
-      </Card>
-
-      {/* PASO 2 */}
-      <Card style={{ marginBottom: 14, borderColor: stage2Total !== 100 ? "rgba(224,90,90,0.4)" : t.border }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>PASO 2 — DEL RESTANTE TRAS APP</div>
-        {row("🏋️ Glute Factoryy (empresa)", "company_pct", 50)}
-        {row("👥 Pool admins", "pool_pct", 50)}
-        <div style={{ marginTop: 8, fontSize: 11, color: stage2Total === 100 ? "#5fb98e" : "#e05a5a", fontWeight: 700 }}>
-          {stage2Total === 100 ? `✓ Suma 100%` : `⚠️ Suma ${stage2Total}% — debe ser 100%`}
-        </div>
-      </Card>
-
-      {/* PRIMER PAGO */}
-      <Card style={{ marginBottom: 14, borderColor: firstStageTotal !== 100 ? "rgba(224,90,90,0.4)" : t.border }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>🆕 PRIMER PAGO — REPARTO DEL POOL</div>
-        {row("👋 Captador", "first_captador_pct", 50)}
-        {row("👨‍🏫 Entrenador", "first_entrenador_pct", 50)}
-        <div style={{ marginTop: 8, fontSize: 11, color: firstStageTotal === 100 ? "#5fb98e" : "#e05a5a", fontWeight: 700 }}>
-          {firstStageTotal === 100 ? `✓ Suma 100%` : `⚠️ Suma ${firstStageTotal}% — debe ser 100%`}
-        </div>
-      </Card>
-
-      {/* RENOVACIÓN */}
-      <Card style={{ marginBottom: 14, borderColor: renewStageTotal !== 100 ? "rgba(224,90,90,0.4)" : t.border }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>🔄 RENOVACIÓN — REPARTO DEL POOL</div>
-        {row("👨‍🏫 Entrenador", "renewal_entrenador_pct", 75)}
-        {row("👋 Captador", "renewal_captador_pct", 25)}
-        <div style={{ marginTop: 8, fontSize: 11, color: renewStageTotal === 100 ? "#5fb98e" : "#e05a5a", fontWeight: 700 }}>
-          {renewStageTotal === 100 ? `✓ Suma 100%` : `⚠️ Suma ${renewStageTotal}% — debe ser 100%`}
-        </div>
-      </Card>
-
-      {/* PRECIOS */}
-      <Card style={{ marginBottom: 14 }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>💰 PRECIOS POR DEFECTO (TOKENS)</div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${t.border}` }}>
-          <span style={{ fontSize: 13, color: t.textSub }}>Mensual</span>
-          {numField("price_mensual", 50, "tk")}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${t.border}` }}>
-          <span style={{ fontSize: 13, color: t.textSub }}>Trimestral</span>
-          {numField("price_trimestral", 135, "tk")}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${t.border}` }}>
-          <span style={{ fontSize: 13, color: t.textSub }}>Semestral</span>
-          {numField("price_semestral", 250, "tk")}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0" }}>
-          <span style={{ fontSize: 13, color: t.textSub }}>Anual</span>
-          {numField("price_anual", 480, "tk")}
-        </div>
-      </Card>
-
-      {/* SIMULACIÓN */}
-      <Card accent style={{ marginBottom: 14 }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 12 }}>🧮 SIMULACIÓN (PAGO DE 100 TK)</div>
-        {(() => {
-          const f = sim(true);
-          const r = sim(false);
-          return (
-            <>
-              <div style={{ marginBottom: 14 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: t.text, marginBottom: 6 }}>🆕 Primer pago</div>
-                <div style={{ fontSize: 11, color: t.textSub, lineHeight: 1.7 }}>
-                  App: <strong style={{ color: t.text }}>{f.app}</strong> · Empresa: <strong style={{ color: t.text }}>{f.company}</strong><br/>
-                  Captador: <strong style={{ color: t.text }}>{f.captador}</strong> · Entrenador: <strong style={{ color: t.text }}>{f.entrenador}</strong>
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: t.text, marginBottom: 6 }}>🔄 Renovación</div>
-                <div style={{ fontSize: 11, color: t.textSub, lineHeight: 1.7 }}>
-                  App: <strong style={{ color: t.text }}>{r.app}</strong> · Empresa: <strong style={{ color: t.text }}>{r.company}</strong><br/>
-                  Entrenador: <strong style={{ color: t.text }}>{r.entrenador}</strong> · Captador: <strong style={{ color: t.text }}>{r.captador}</strong>
-                </div>
-              </div>
-            </>
-          );
-        })()}
-      </Card>
-
-      <Btn onClick={save} disabled={!canSave || saving} full>
-        {saving ? "Guardando..." : saved ? "✓ Configuración guardada" : "💾 Guardar configuración"}
-      </Btn>
-
-      <div style={{ marginTop: 16, padding: "12px 14px", background: t.bgElevated, borderRadius: 10, fontSize: 11, color: t.textDim, lineHeight: 1.6 }}>
-        💡 Los pagos ya registrados conservan los porcentajes que tenían en su momento. Esta configuración solo afecta a pagos nuevos.
-      </div>
-    </div>
-  );
-};
-
 // ─── AdminPaymentSettings — manage recipients and methods ────────────────────
 const AdminPaymentSettings = ({ onBack }) => {
   const [items, setItems] = useState([]);
@@ -3447,10 +3225,7 @@ const AdminPaymentSettings = ({ onBack }) => {
 
 // ─── PaymentEditor — assign / manage a client subscription ───────────────────
 const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpdated }) => {
-  const { admins, loadAdmins, setDb, paymentCfgVersion } = useApp();
-  // Reading paymentCfgVersion (even if unused) forces a re-render when payment
-  // config changes elsewhere — so the split preview reflects new percentages.
-  void paymentCfgVersion;
+  const { admins, loadAdmins, setDb } = useApp();
   const today = new Date().toISOString().slice(0, 10);
   // Local state for editable assignments — persisted on change
   const [assign, setAssign] = useState({
@@ -3604,8 +3379,6 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     return `${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
   };
 
-  const isFirstPayment = history.length === 0;
-  const split = computePaymentSplit(parseFloat(form.amount) || form.price, isFirstPayment, assign.captador_id, assign.entrenador_id);
 
   // Save assignments to clients table + sync local db so other views update too.
   // Called automatically when modality / captador / entrenador change.
@@ -3650,13 +3423,6 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       <div style={{ fontSize: 13, color: t.textSub, marginBottom: 18 }}>
         Captador: {adminName(assign.captador_id)} · Entrenador: {adminName(assign.entrenador_id)}
       </div>
-
-      {!assign.captador_id || !assign.entrenador_id ? (
-        <Card style={{ marginBottom: 16, background: "rgba(240,160,48,0.08)", border: "1.5px solid rgba(240,160,48,0.25)" }}>
-          <div style={{ fontSize: 12, color: "#f0a030", fontWeight: 700, marginBottom: 4 }}>⚠️ Faltan datos para repartir</div>
-          <div style={{ fontSize: 11, color: t.textSub }}>Asigna captador y entrenador en el bloque de abajo para que el reparto se haga correctamente.</div>
-        </Card>
-      ) : null}
 
       {/* Servicio + asignación admins */}
       <Card style={{ marginBottom: 16 }}>
@@ -3791,34 +3557,6 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
         <div style={{ background: t.bgElevated, borderRadius: 8, padding: "10px 12px", fontSize: 12, color: t.textSub, marginBottom: 4 }}>
           📅 Próxima renovación: <strong style={{ color: t.text }}>{fmtDate(next_renewal)}</strong>
-        </div>
-      </Card>
-
-      {/* Split preview */}
-      <Card accent style={{ marginBottom: 16 }}>
-        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, marginBottom: 12 }}>
-          💸 REPARTO {isFirstPayment ? "(PRIMER PAGO)" : "(RENOVACIÓN)"}
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <span style={{ color: t.textSub }}>Desarrollo app ({split.pctsUsed.app_pct}%)</span>
-            <strong style={{ color: t.text }}>{split.app} tk</strong>
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <span style={{ color: t.textSub }}>Glute Factoryy ({split.pctsUsed.company_pct}%)</span>
-            <strong style={{ color: t.text }}>{split.company} tk</strong>
-          </div>
-          <div style={{ borderTop: `1px solid ${t.border}`, paddingTop: 6, marginTop: 4 }}>
-            <div style={{ fontSize: 10, color: t.textDim, fontWeight: 700, marginBottom: 4 }}>POOL ADMINS ({split.adminPool} tk · {(100 - split.pctsUsed.company_pct).toFixed(0)}%)</div>
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <span style={{ color: t.textSub }}>👋 Captador ({split.pctsUsed.captador_pct}%) {assign.captador_id ? `· ${adminName(assign.captador_id)}` : "(sin asignar)"}</span>
-              <strong style={{ color: t.text }}>{split.captador} tk</strong>
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
-              <span style={{ color: t.textSub }}>👨‍🏫 Entrenador ({split.pctsUsed.entrenador_pct}%) {assign.entrenador_id ? `· ${adminName(assign.entrenador_id)}` : "(sin asignar)"}</span>
-              <strong style={{ color: t.text }}>{split.entrenador} tk</strong>
-            </div>
-          </div>
         </div>
       </Card>
 
@@ -5064,7 +4802,6 @@ const AdminApp = () => {
     if (view === "requests") return "📩 Solicitudes";
     if (view === "paysummary") return "📊 Resumen de pagos";
     if (view === "paysettings") return "💼 Configuración de pagos";
-    if (view === "payconfig") return "💼 Configuración de reparto";
     return sel?.name;
   };
 
@@ -5119,9 +4856,8 @@ const AdminApp = () => {
         {view === "paysummary" && <AdminPaymentSummary onBack={() => setView("payments")} db={db}/>}
         {view === "detail"    && sel && <ADetail client={sel} db={db} setDb={setDb} onDel={()=>del(sel.id)}/>}
         {view === "new"       && <ANewClient db={db} setDb={setDb} prefilled={prefilledRequest} onDone={()=>{ setPrefilledRequest(null); setView("list"); }}/>}
-        {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} onPaymentConfig={() => setView("payconfig")} isSuperAdmin={isSuperAdmin}/>}
+        {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} isSuperAdmin={isSuperAdmin}/>}
         {view === "paysettings" && isSuperAdmin && <AdminPaymentSettings onBack={() => setView("settings")}/>}
-        {view === "payconfig" && isSuperAdmin && <AdminPaymentConfig onBack={() => setView("settings")}/>}
         {view === "library"   && <AdminLibrary onBack={() => setView("list")} onRoutineTpls={() => setView("routinetpls")} onExercises={() => setView("exercises")} onBaseDiets={() => setView("basediets")} onFoods={() => setView("foods")}/>}
         {view === "admins"    && isSuperAdmin && <AdminManagement onBack={() => setView("settings")}/>}
         {view === "chat"      && <AdminChat/>}
@@ -8993,14 +8729,6 @@ export default function App() {
   const [customExercises, setCustomExercises] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [admins, setAdmins] = useState([]);
-  // Bumped each time payment config is saved so dependent components re-render.
-  // computePaymentSplit reads from the module-level cache (CURRENT_PAYMENT_CONFIG).
-  const [paymentCfgVersion, setPaymentCfgVersion] = useState(0);
-  const refreshPaymentCfg = useCallback((newCfg) => {
-    setPaymentConfig(newCfg);
-    setPaymentCfgVersion(v => v + 1);
-  }, []);
-
   // Ensure viewport is set correctly for mobile (no pinch-zoom-out needed)
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -9048,21 +8776,16 @@ export default function App() {
     setSyncing(true);
     setLoadError(false);
     try {
-      const [clients, weights, notes, clientData, checkins, subscriptions, paymentCfg] = await Promise.all([
+      const [clients, weights, notes, clientData, checkins, subscriptions] = await Promise.all([
         sb.select("clients", "?select=*&order=created_at"),
         sb.select("weight_entries", "?select=*&order=date"),
         sb.select("coach_notes", "?select=*&order=created_at.desc"),
         sb.select("client_data", "?select=*"),
         sb.select("checkins", "?select=*&order=week_number.desc"),
         sb.select("client_subscriptions", "?select=*"),
-        sb.select("payment_config", "?id=eq.default"),
       ]);
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
       setSubscriptions(subscriptions || []);
-      // Load payment config into mutable cache
-      if (paymentCfg && paymentCfg.length > 0) {
-        refreshPaymentCfg(paymentCfg[0]);
-      }
       await loadCustomFoods();
       await loadCustomExercises();
       await loadAdmins();
@@ -9075,7 +8798,7 @@ export default function App() {
       setLoadError(true);
     }
     setSyncing(false);
-  }, [loadCustomFoods, loadCustomExercises, loadAdmins, refreshPaymentCfg, currentUser]);
+  }, [loadCustomFoods, loadCustomExercises, loadAdmins, currentUser]);
 
   // Initial load on mount
   useEffect(() => {
@@ -9155,7 +8878,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <Ctx.Provider value={{ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, customFoods, loadCustomFoods, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins, paymentCfgVersion, refreshPaymentCfg }}>
+      <Ctx.Provider value={{ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, customFoods, loadCustomFoods, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }}>
         <GlobalStyles/>
         {!currentUser
           ? <Login/>
