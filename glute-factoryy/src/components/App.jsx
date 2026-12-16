@@ -771,7 +771,6 @@ const Icon = ({ n, s = 20, style: sx }) => {
     eye:     "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
     eyeoff:  "M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94 M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19 M1 1l22 22",
     lightning:"M13 2L3 14h9l-1 8 10-12h-9l1-8z",
-    chat:    "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
     target:  "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12z M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
   };
   return (
@@ -1261,131 +1260,6 @@ const Login = () => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ─── ClientChat — shared chat between client and all admins ───────────────────
-const ClientChat = ({ client, isAdmin }) => {
-  const { currentUser } = useApp();
-  const [messages, setMessages] = useState([]);
-  const [text, setText] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [loadError, setLoadError] = useState(false);
-  const bottomRef = useRef(null);
-
-  const clientId = client?.id;
-
-  const load = async () => {
-    if (!clientId) { setLoading(false); return; }
-    const rows = await sb.selectAll("client_messages", `?client_id=eq.${encodeURIComponent(clientId)}&order=created_at,id`);
-    if (rows) { setMessages(rows); setLoadError(false); } else setLoadError(true);
-    setLoading(false);
-  };
-
-  useEffect(() => { load(); }, [clientId]);
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
-
-  // Mark as read when admin opens chat
-  useEffect(() => {
-    if (isAdmin && currentUser) {
-      const markRead = async () => {
-        try {
-          const admins = await sb.select("admins", `?id=eq.${currentUser.id}`);
-          const lastRead = admins?.[0]?.last_read || {};
-          lastRead[clientId] = new Date().toISOString();
-          await sb.patch("admins", `id=eq.${encodeURIComponent(currentUser.id)}`, { last_read: lastRead });
-        } catch {}
-      };
-      markRead();
-    }
-  }, [clientId, isAdmin]);
-
-  const send = async () => {
-    if (!text.trim() || sending || !currentUser) return;
-    setSending(true);
-    const msgRes = await sb.insert("client_messages", {
-      client_id: clientId,
-      sender_id: currentUser.id,
-      sender_name: currentUser.name,
-      sender_role: currentUser.role,
-      message: text.trim(),
-    });
-    if (!msgRes) { setSending(false); return alert(sbErr("No se pudo enviar el mensaje")); }
-    // If client sends message, notify all admins
-    if (!isAdmin) {
-      await notifyAllAdmins(null, "chat",
-        `💬 Mensaje de ${currentUser.name}`,
-        text.trim().substring(0, 80),
-        "client", clientId
-      );
-    }
-    setText("");
-    await load();
-    setSending(false);
-  };
-
-  const fmtTime = ts => {
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return "";
-    return `${d.getDate()}/${d.getMonth()+1} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
-  };
-
-  const isMe = msg => msg.sender_id === currentUser?.id;
-  const isAdmin_ = msg => msg.sender_role === "admin" || msg.sender_role === "superadmin";
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: isAdmin ? "calc(100dvh - 280px)" : "calc(100dvh - 210px - env(safe-area-inset-bottom, 0px))", minHeight: 300 }}>
-      {/* Messages */}
-      <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16 }}>
-        {loading && <div style={{ textAlign:"center", color:t.textSub, fontSize:14, padding:20, animation:"pulse 1.5s infinite" }}>Cargando mensajes...</div>}
-        {!loading && loadError && (
-          <div style={{ textAlign:"center", color:t.danger, fontSize:14, padding:24 }}>
-            No se pudieron cargar los mensajes. <button onClick={load} style={{ background:"none", border:"none", color:t.accent, fontWeight:800, cursor:"pointer", fontFamily:"inherit", fontSize:14, minHeight:40 }}>Reintentar</button>
-          </div>
-        )}
-        {!loading && !loadError && messages.length === 0 && (
-          <div style={{ textAlign:"center", color:t.textSub, fontSize:14, padding:40 }}>
-            <div style={{ fontSize:28, marginBottom:8 }}>💬</div>
-            Aún no hay mensajes. ¡Empieza la conversación!
-          </div>
-        )}
-        {messages.map(m => {
-          const me = isMe(m);
-          const adminMsg = isAdmin_(m);
-          return (
-            <div key={m.id} style={{ display:"flex", flexDirection:"column", alignItems: me ? "flex-end" : "flex-start" }}>
-              {!me && (
-                <div style={{ fontSize:11, fontWeight:700, marginBottom:3, marginLeft:4, color: adminMsg ? t.accent : t.warn }}>
-                  {adminMsg ? "👤 " : "🏋️ "}{m.sender_name}
-                </div>
-              )}
-              <div style={{ maxWidth:"80%", background: me ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: me ? "none" : `1.5px solid ${t.border}`, borderRadius: me ? "16px 16px 4px 16px" : "16px 16px 16px 4px", padding:"10px 14px", boxShadow: me ? `0 4px 14px ${t.accentGlow}` : "0 2px 8px rgba(0,0,0,0.2)" }}>
-                <div style={{ fontSize:14, color: me ? "white" : t.text, lineHeight:1.5, wordBreak:"break-word", whiteSpace:"pre-wrap" }}>{m.message}</div>
-              </div>
-              <div style={{ fontSize:10, color:t.textDim, marginTop:3, marginLeft:4, marginRight:4 }}>{fmtTime(m.created_at)}</div>
-            </div>
-          );
-        })}
-        <div ref={bottomRef}/>
-      </div>
-
-      {/* Input */}
-      <div style={{ display:"flex", gap:10, paddingTop:12, paddingBottom:"env(safe-area-inset-bottom, 0px)", borderTop:`1px solid ${t.border}` }}>
-        <input value={text} onChange={e => setText(e.target.value)} aria-label="Escribe un mensaje"
-          onKeyDown={e => e.key === "Enter" && !e.shiftKey && send()}
-          placeholder="Escribe un mensaje..."
-          style={{ flex:1, minWidth:0, background:t.bgInput, border:`1.5px solid ${t.border}`, borderRadius:12, padding:"12px 16px", color:t.text, fontSize:14, fontFamily:"inherit", outline:"none" }}
-          onFocus={e => e.target.style.borderColor = t.accent}
-          onBlur={e => e.target.style.borderColor = t.border}
-        />
-        <button onClick={send} disabled={sending || !text.trim()} aria-label="Enviar mensaje"
-          style={{ background:`linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border:"none", borderRadius:12, width:48, height:48, display:"flex", alignItems:"center", justifyContent:"center", cursor: text.trim() ? "pointer" : "not-allowed", opacity: text.trim() ? 1 : 0.4, flexShrink:0, fontSize:20 }}>
-          ➤
-        </button>
-      </div>
-    </div>
-  );
-};
-
 // ─── ClientPasswordChange ─────────────────────────────────────────────────────
 const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
   const [current, setCurrent] = useState("");
@@ -1544,7 +1418,6 @@ const ClientApp = () => {
               {tab === "weight"   && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Evolución</div>}
               {tab === "notes"    && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Seguimiento</div>}
               {tab === "tracking" && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Reporte ⚡</div>}
-              {tab === "chat"     && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Chat 💬</div>}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={() => setShowSettings(true)} aria-label="Mis ajustes" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, fontSize: 18 }}>⚙️</button>
@@ -1562,7 +1435,6 @@ const ClientApp = () => {
           {tab === "weight"   && <CWeight   client={client} weights={weights} db={db} setDb={setDb} />}
           {tab === "notes"    && <CNotes    client={client} notes={notes} />}
           {tab === "tracking" && <CTracking client={client} db={db} setDb={setDb} />}
-          {tab === "chat"     && <ClientChat client={client} isAdmin={false}/>}
         </div>
       </div>
 
@@ -3910,9 +3782,7 @@ const AdminNotifications = ({ onBack, onSel, onGoToErrors, onRead }) => {
   };
 
   const iconFor = type => {
-    if (type === "chat") return "💬";
     if (type === "changelog") return "📋";
-    if (type === "admin_chat") return "👥";
     if (type === "error") return "🐛";
     if (type === "questionnaire") return "📝";
     return "🔔";
@@ -3956,85 +3826,6 @@ const AdminNotifications = ({ onBack, onSel, onGoToErrors, onRead }) => {
           </div>
         );
       })}
-    </div>
-  );
-};
-
-// ─── AdminChat ────────────────────────────────────────────────────────────────
-const AdminChat = () => {
-  const { currentUser } = useApp();
-  const [messages, setMessages] = useState([]);
-  const [text, setText] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [loadErr, setLoadErr] = useState(false);
-  const [sending, setSending] = useState(false);
-  const bottomRef = useRef(null);
-
-  const load = async () => {
-    const rows = await sb.select("admin_messages", "?order=created_at.desc&limit=100");
-    if (rows) { setMessages([...rows].reverse()); setLoadErr(false); } else setLoadErr(true);
-    setLoading(false);
-  };
-
-  useEffect(() => { load(); }, []);
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
-
-  const send = async () => {
-    if (!text.trim() || sending || !currentUser) return;
-    setSending(true);
-    const msg = { admin_id: currentUser.id, admin_name: currentUser.name, message: text.trim() };
-    const res = await sb.insert("admin_messages", msg);
-    if (!res) { alert(sbErr("No se pudo enviar el mensaje")); setSending(false); return; }
-    // Notify other admins
-    await notifyAllAdmins(currentUser.id, "admin_chat", `${currentUser.name} en el chat`, text.trim().substring(0, 80));
-    setText("");
-    await load();
-    setSending(false);
-  };
-
-  const fmtTime = ts => {
-    try {
-      const d = new Date(ts);
-      return `${d.getDate()}/${d.getMonth()+1} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
-    } catch { return ""; }
-  };
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "calc(100dvh - 140px)" }}>
-      {/* Messages */}
-      <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16 }}>
-        {loading && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 20, animation: "pulse 1.5s infinite" }}>Cargando mensajes...</div>}
-        {!loading && loadErr && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>No se pudieron cargar los mensajes. <button onClick={load} style={{ color: t.accent, background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontWeight: 700 }}>Reintentar</button></div>}
-        {!loading && !loadErr && messages.length === 0 && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>Sé la primera persona en escribir 👋</div>}
-        {messages.map(m => {
-          const isMe = m.admin_id === currentUser.id;
-          return (
-            <div key={m.id} style={{ display: "flex", flexDirection: "column", alignItems: isMe ? "flex-end" : "flex-start" }}>
-              {!isMe && <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, marginBottom: 3, marginLeft: 4 }}>{m.admin_name}</div>}
-              <div style={{ maxWidth: "80%", background: isMe ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: isMe ? "none" : `1.5px solid ${t.border}`, borderRadius: isMe ? "16px 16px 4px 16px" : "16px 16px 16px 4px", padding: "10px 14px", boxShadow: isMe ? `0 4px 14px ${t.accentGlow}` : "0 2px 8px rgba(0,0,0,0.2)" }}>
-                <div style={{ fontSize: 14, color: isMe ? "white" : t.text, lineHeight: 1.5, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{m.message}</div>
-              </div>
-              <div style={{ fontSize: 10, color: t.textDim, marginTop: 3, marginLeft: 4, marginRight: 4 }}>{fmtTime(m.created_at)}</div>
-            </div>
-          );
-        })}
-        <div ref={bottomRef}/>
-      </div>
-
-      {/* Input */}
-      <div style={{ display: "flex", gap: 10, paddingTop: 12, paddingBottom: "env(safe-area-inset-bottom, 0px)", borderTop: `1px solid ${t.border}` }}>
-        <input value={text} onChange={e => setText(e.target.value)} aria-label="Escribe un mensaje"
-          onKeyDown={e => e.key === "Enter" && !e.shiftKey && send()}
-          placeholder="Escribe un mensaje..."
-          style={{ flex: 1, minWidth: 0, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none" }}
-          onFocus={e => e.target.style.borderColor = t.accent}
-          onBlur={e => e.target.style.borderColor = t.border}
-        />
-        <button onClick={send} disabled={sending || !text.trim()} aria-label="Enviar mensaje"
-          style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border: "none", borderRadius: 12, width: 48, height: 48, display: "flex", alignItems: "center", justifyContent: "center", cursor: text.trim() ? "pointer" : "not-allowed", opacity: text.trim() ? 1 : 0.4, flexShrink: 0, fontSize: 20 }}>
-          ➤
-        </button>
-      </div>
     </div>
   );
 };
@@ -4289,7 +4080,6 @@ const AdminApp = () => {
     if (view === "new") return "Nueva clienta";
     if (view === "settings") return "Ajustes";
     if (view === "admins") return "Administradores";
-    if (view === "chat") return "💬 Chat Admin";
     if (view === "changelog") return "📋 Actualizaciones";
     if (view === "notifications") return "🔔 Notificaciones";
     if (view === "errors") return "🐛 Errores";
@@ -4303,7 +4093,7 @@ const AdminApp = () => {
   // La flecha del encabezado vuelve a la vista padre, no siempre a la lista
   const parentView = {
     detail: "list", new: "list", requests: "list", payments: "list",
-    errors: "list", notifications: "list", chat: "list", settings: "list",
+    errors: "list", notifications: "list", settings: "list",
     paysummary: "payments",
     paysettings: "settings", admins: "settings", changelog: "settings",
   }[view] || "list";
@@ -4337,10 +4127,6 @@ const AdminApp = () => {
                 </div>
               )}
             </button>
-            <button onClick={() => setView("chat")} aria-label="Chat de administradores"
-              style={{ background: view==="chat"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="chat"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="chat"?t.accent:t.textSub, fontSize: 18 }}>
-              💬
-            </button>
             <button onClick={() => setView("settings")} aria-label="Ajustes"
               style={{ background: view==="settings"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="settings"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="settings"?t.accent:t.textSub, fontSize: 18 }}>
               ⚙️
@@ -4364,7 +4150,6 @@ const AdminApp = () => {
         {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} isSuperAdmin={isSuperAdmin}/>}
         {view === "paysettings" && isSuperAdmin && <AdminPaymentSettings onBack={() => setView("settings")}/>}
         {view === "admins"    && isSuperAdmin && <AdminManagement onBack={() => setView("settings")}/>}
-        {view === "chat"      && <AdminChat/>}
         {view === "changelog" && <AdminChangelog onBack={() => setView("settings")}/>}
         {view === "notifications" && <AdminNotifications onBack={() => setView("list")} onSel={(clientId) => { setSelId(clientId); setView("detail"); }} onGoToErrors={() => setView("errors")} onRead={(n) => setUnreadNotifs(prev => Math.max(0, prev - n))}/>}
         {view === "errors"    && <AdminErrors onBack={() => setView("list")}/>}
@@ -4376,33 +4161,18 @@ const AdminApp = () => {
 const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments, onRequests }) => {
   const { currentUser, subscriptions } = useApp();
   const [filter, setFilter] = useState("all");
-  const [unreadCounts, setUnreadCounts] = useState({});
   const [errorCount, setErrorCount] = useState(null); // null = aún no se sabe
   const [pendingRequests, setPendingRequests] = useState(null);
   const [countersError, setCountersError] = useState(false);
 
   const loadCounters = async () => {
     let failed = false;
-    const [errRows, reqRows, adminRows] = await Promise.all([
+    const [errRows, reqRows] = await Promise.all([
       sb.selectAll("error_logs", "?resolved=eq.false&select=id"),
       sb.selectAll("access_requests", "?status=eq.pending&select=id"),
-      sb.select("admins", `?id=eq.${encodeURIComponent(currentUser.id)}&select=last_read`),
     ]);
     if (Array.isArray(errRows)) setErrorCount(errRows.length); else failed = true;
     if (Array.isArray(reqRows)) setPendingRequests(reqRows.length); else failed = true;
-    if (Array.isArray(adminRows)) {
-      const lastRead = adminRows[0]?.last_read || {};
-      // Solo mensajes de clientas y solo las columnas necesarias, paginado
-      const msgs = await sb.selectAll("client_messages", "?sender_role=eq.client&select=client_id,created_at&order=created_at,id");
-      if (Array.isArray(msgs)) {
-        const counts = {};
-        msgs.forEach(m => {
-          const lr = lastRead[m.client_id] ? new Date(lastRead[m.client_id]) : new Date(0);
-          if (new Date(m.created_at) > lr) counts[m.client_id] = (counts[m.client_id] || 0) + 1;
-        });
-        setUnreadCounts(counts);
-      } else failed = true;
-    } else failed = true;
     setCountersError(failed);
   };
 
@@ -4442,7 +4212,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
       ))}
     </div>
 
-    {countersError && <LoadErrorBox text="No se pudieron cargar algunos contadores (errores, solicitudes o mensajes sin leer). No des por hecho que están a cero." onRetry={loadCounters}/>}
+    {countersError && <LoadErrorBox text="No se pudieron cargar algunos contadores (errores o solicitudes). No des por hecho que están a cero." onRetry={loadCounters}/>}
 
     {/* Search + add */}
     <div style={{ display: "flex", gap: 10 }}>
@@ -4519,7 +4289,6 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
     {filtered.map(c => {
       const lastW = (db.weightHistory[c.id]||[]).slice(-1)[0];
       const hasCheckin = !!(db.checkins?.[c.id]?.[relevantWeekKey]);
-      const unread = unreadCounts[c.id] || 0;
       // Calculate streak
       const clientCheckins = db.checkins?.[c.id] || {};
       const allDoneKeys = Object.keys(clientCheckins).filter(k => clientCheckins[k]).sort();
@@ -4561,11 +4330,6 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
                   <div style={{ fontSize: 13, fontWeight: 800, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                  {unread > 0 && (
-                    <div style={{ background: "#e05a5a", borderRadius: 20, minWidth: 17, height: 17, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 5px", fontSize: 10, fontWeight: 800, color: "white" }}>
-                      {unread > 99 ? "99+" : unread}
-                    </div>
-                  )}
                   <span style={{ fontSize: 14 }}>{hasCheckin ? "✅" : "⏳"}</span>
                 </div>
               </div>
@@ -4602,7 +4366,6 @@ const ADetail = ({ client, db, setDb, onDel }) => {
     { id: "weight",  label: "Peso" },
     { id: "notes",   label: "Notas" },
     { id: "tracking", label: "Seguimiento" },
-    { id: "chat",    label: "Chat 💬" },
     { id: "questionnaire", label: "📋 Cuestionario" },
   ];
   const visibleTabs = baseTabs.filter(t2 => t2.hideForService !== client.service_type);
@@ -4655,7 +4418,6 @@ const ADetail = ({ client, db, setDb, onDel }) => {
       {tab==="weight"   && <AWeightTab   client={client} weights={db.weightHistory[client.id]||[]} db={db} setDb={setDb}/>}
       {tab==="notes"    && <ANotesTab    client={client} notes={db.coachNotes[client.id]||[]}     db={db} setDb={setDb}/>}
       {tab==="tracking" && <ATrackingTab client={client} db={db}/>}
-      {tab==="chat"     && <ClientChat client={client} isAdmin={true}/>}
       {tab==="questionnaire" && <AQuestionnaireTab client={client}/>}
     </div>
   );
