@@ -4164,6 +4164,7 @@ const AdminApp = () => {
   const [onboarded, setOnboarded] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [prefilledRequest, setPrefilledRequest] = useState(null);
+  useEffect(() => { window.scrollTo(0, 0); }, [view]);
 
   // Load unread notification count
   useEffect(() => {
@@ -4273,7 +4274,6 @@ const AdminApp = () => {
     paysummary: "payments",
     paysettings: "settings", admins: "settings", changelog: "settings",
   }[view] || "list";
-  useEffect(() => { window.scrollTo(0, 0); }, [view]);
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 520, margin: "0 auto" }}>
@@ -4281,7 +4281,7 @@ const AdminApp = () => {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
             {view !== "list" && (
-              <button onClick={() => setView(parentView)} aria-label="Volver" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, marginRight: 4, flexShrink: 0 }}>
+              <button type="button" onClick={() => setView(parentView)} aria-label="Volver" style={{ position: "relative", zIndex: 5, touchAction: "manipulation", background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, marginRight: 4, flexShrink: 0 }}>
                 <Icon n="back" s={17}/>
               </button>
             )}
