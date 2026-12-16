@@ -1,4 +1,4 @@
-import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo } from "react";
+import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo, useId } from "react";
 
 const APP_VERSION = "7.0.0";
 
@@ -22,18 +22,36 @@ const fetchWithTimeout = (url, options = {}, ms = 25000) => {
     .finally(() => clearTimeout(timer));
 };
 
-// Dedup map: prevents identical writes within 800ms (protects against double-click submissions)
-const _sbRecent = new Map();
-const _sbDedup = (key, ttl = 800) => {
-  const now = Date.now();
-  const last = _sbRecent.get(key);
-  if (last && now - last < ttl) return true; // skip duplicate
-  _sbRecent.set(key, now);
-  // Clean old entries (keep map small)
-  if (_sbRecent.size > 100) {
-    for (const [k, ts] of _sbRecent) if (now - ts > 5000) _sbRecent.delete(k);
-  }
-  return false;
+// ─── Utilidades seguras de fecha / número / texto ─────────────────────────────
+// Fecha local YYYY-MM-DD (toISOString es UTC: de madrugada en España daría ayer)
+const localToday = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const isValidDateStr = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T00:00:00").getTime());
+const fmtDateEs = ds => {
+  if (!isValidDateStr(ds)) return "—";
+  return new Date(ds + "T00:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+};
+const fmtDateShort = ds => {
+  if (!isValidDateStr(ds)) return "—";
+  const d = new Date(ds + "T00:00:00");
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+};
+// Acepta coma decimal ("65,5") además de punto
+const parseNum = v => {
+  if (v === "" || v === null || v === undefined) return NaN;
+  return parseFloat(String(v).replace(",", "."));
+};
+const asArray = v => (Array.isArray(v) ? v : []);
+const initialsOf = name => String(name || "?").trim().split(/\s+/).map(n => n[0] || "").join("").slice(0, 2).toUpperCase() || "?";
+// Solo enlazamos PDFs https (nunca javascript:/data: venidos de la BD)
+const safeHttpsUrl = u => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
+const updateRemembered = (email, password) => {
+  try {
+    if (localStorage.getItem("gf_rememberMe")) localStorage.setItem("gf_rememberMe", JSON.stringify({ email, password }));
+  } catch {}
+};
+const copyText = async txt => {
+  try { await navigator.clipboard.writeText(txt); return true; } catch { return false; }
 };
 
 const sb = {
@@ -55,8 +73,6 @@ const sb = {
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async upsert(table, data, onConflict = "") {
-    const key = `upsert:${table}:${onConflict}:${JSON.stringify(data)}`;
-    if (_sbDedup(key)) return [{ ...data, _deduped: true }]; // ya guardado hace <800ms
     try {
       const qs = onConflict ? `?on_conflict=${onConflict}` : "";
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${qs}`, {
@@ -64,24 +80,39 @@ const sb = {
         headers: { ...SB_H, "Prefer": "resolution=merge-duplicates,return=representation" },
         body: JSON.stringify(data),
       });
-      if (!r.ok) { _sbRecent.delete(key); return sb._fail(table, r.status, await r.text()); }
+      if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
       sb.lastError = null;
       return await r.json();
-    } catch (e) { _sbRecent.delete(key); sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
+    } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async insert(table, data) {
-    const key = `insert:${table}:${JSON.stringify(data)}`;
-    if (_sbDedup(key)) return [{ ...data, _deduped: true }];
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}`, {
         method: "POST",
         headers: { ...SB_H, "Prefer": "return=representation" },
         body: JSON.stringify(data),
       });
-      if (!r.ok) { _sbRecent.delete(key); return sb._fail(table, r.status, await r.text()); }
+      if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
       sb.lastError = null;
       return await r.json();
-    } catch (e) { _sbRecent.delete(key); sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
+    } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
+  },
+  async patch(table, query, data) {
+    try {
+      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
+        method: "PATCH",
+        headers: { ...SB_H, "Prefer": "return=representation" },
+        body: JSON.stringify(data),
+      });
+      if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
+      const rows = await r.json();
+      if (Array.isArray(rows) && rows.length === 0) {
+        sb.lastError = { table, status: 404, message: "No se encontró el registro a actualizar" };
+        return null;
+      }
+      sb.lastError = null;
+      return rows;
+    } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async remove(table, col, val) {
     try {
@@ -109,7 +140,8 @@ const sbRemoveWhere = async (table, query) => {
 
 // Guarda el peso de un día sin duplicar: borra la entrada de ese día e inserta
 const saveWeightEntry = async (clientId, date, weightKg) => {
-  await sbRemoveWhere("weight_entries", `client_id=eq.${encodeURIComponent(clientId)}&date=eq.${encodeURIComponent(date)}`);
+  const okDel = await sbRemoveWhere("weight_entries", `client_id=eq.${encodeURIComponent(clientId)}&date=eq.${encodeURIComponent(date)}`);
+  if (!okDel) return null; // si no se borra el anterior, no dupliques el día
   return sb.insert("weight_entries", { client_id: clientId, date, weight_kg: weightKg });
 };
 
@@ -232,7 +264,7 @@ if (typeof window !== "undefined" && !window.__gf_errorHandlerInstalled) {
 // Returns null if valid, or error message string if invalid.
 const validateAge = (val, { required = false } = {}) => {
   if (val === "" || val === null || val === undefined) return required ? "La edad es obligatoria" : null;
-  const n = Number(val);
+  const n = parseNum(val);
   if (isNaN(n)) return "La edad debe ser un número";
   if (n < 10 || n > 99) return "La edad debe estar entre 10 y 99 años";
   return null;
@@ -240,7 +272,7 @@ const validateAge = (val, { required = false } = {}) => {
 
 const validateHeight = (val, { required = false } = {}) => {
   if (val === "" || val === null || val === undefined) return required ? "La altura es obligatoria" : null;
-  const n = Number(val);
+  const n = parseNum(val);
   if (isNaN(n)) return "La altura debe ser un número";
   if (n < 100 || n > 230) return "La altura debe estar entre 100 y 230 cm";
   return null;
@@ -248,22 +280,22 @@ const validateHeight = (val, { required = false } = {}) => {
 
 const validateWeight = (val, { required = false } = {}) => {
   if (val === "" || val === null || val === undefined) return required ? "El peso es obligatorio" : null;
-  const n = Number(val);
+  const n = parseNum(val);
   if (isNaN(n)) return "El peso debe ser un número";
   if (n < 30 || n > 250) return "El peso debe estar entre 30 y 250 kg";
   return null;
 };
 
 const validateEmail = (val, { required = false } = {}) => {
-  if (!val || !val.trim()) return required ? "El email es obligatorio" : null;
-  const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
+  if (!val || !String(val).trim()) return required ? "El email es obligatorio" : null;
+  const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(val).trim());
   if (!ok) return "El email no tiene un formato válido";
   return null;
 };
 
 const validatePhone = (val, { required = false } = {}) => {
-  if (!val || !val.trim()) return required ? "El teléfono es obligatorio" : null;
-  const digits = val.replace(/\D/g, "");
+  if (!val || !String(val).trim()) return required ? "El teléfono es obligatorio" : null;
+  const digits = String(val).replace(/\D/g, "");
   if (digits.length < 6) return "El teléfono tiene que tener al menos 6 dígitos";
   return null;
 };
@@ -312,19 +344,24 @@ const SERVICE_EMOJIS = { training: "💪", nutrition: "🥗", full: "⭐" };
 
 // Calculate next renewal date given a start date and plan
 const calcNextRenewal = (startDateStr, planType) => {
+  if (!isValidDateStr(startDateStr)) return "";
   const months = PLAN_MONTHS[planType] || 1;
   const d = new Date(startDateStr + "T00:00:00");
+  const day = d.getDate();
+  d.setDate(1);
   d.setMonth(d.getMonth() + months);
-  return d.toISOString().slice(0, 10);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay)); // 31 ene + 1 mes = 28/29 feb, no 3 mar
+  return localToday(d);
 };
 
 // Status of a subscription based on today's date
 const getSubStatus = (sub, today = new Date()) => {
-  if (!sub || !sub.next_renewal_date) return { status: "none", label: "Sin plan", color: "#888" };
+  if (!sub || !isValidDateStr(sub.next_renewal_date)) return { status: "none", label: "Sin plan", color: "#888" };
   const renewal = new Date(sub.next_renewal_date + "T23:59:59");
-  const todayDate = new Date(today.toISOString().slice(0, 10) + "T00:00:00");
+  const todayDate = new Date(localToday(today) + "T00:00:00");
   const diffDays = Math.floor((renewal - todayDate) / (1000 * 60 * 60 * 24));
-  if (diffDays < 0) return { status: "overdue", label: `Vencido hace ${Math.abs(diffDays)}d`, color: "#e05a5a", days: diffDays };
+  if (diffDays < 0) return { status: "overdue", label: `Vencida hace ${Math.abs(diffDays)}d`, color: "#e05a5a", days: diffDays };
   if (diffDays <= 3) return { status: "warning", label: `Vence en ${diffDays}d`, color: "#f0a030", days: diffDays };
   return { status: "active", label: `Vence en ${diffDays}d`, color: "#8ac942", days: diffDays };
 };
@@ -334,7 +371,7 @@ const getSubStatus = (sub, today = new Date()) => {
 // of the global config. This is used by the historical view to recompute past payments
 // using the % that were active when that payment was made.
 const computePaymentSplit = (amount, isFirstPayment, captadorId, entrenadorId, overridePcts = null) => {
-  amount = parseFloat(amount) || 0;
+  amount = parseNum(amount) || 0;
   const cfg = overridePcts || getPaymentConfig();
   const appPct      = (overridePcts?.app_pct ?? cfg.app_pct ?? 5) / 100;
   // company + pool should sum to 100% (validated in the config UI). We use company_pct
@@ -390,7 +427,7 @@ const checkRenewalNotifications = async (subs, clients) => {
   for (const sub of subs) {
     if (!sub.active || !sub.next_renewal_date) continue;
     const client = (clients || []).find(c => c.id === sub.client_id);
-    const clientName = client?.name || "Cliente";
+    const clientName = client?.name || "Clienta";
     const status = getSubStatus(sub, today);
     let notifType = null, title = "", body = "";
     if (status.status === "warning" && status.days >= 0 && status.days <= 3) {
@@ -407,14 +444,15 @@ const checkRenewalNotifications = async (subs, clients) => {
     try {
       // Check if notification already sent for this renewal date
       const existing = await sb.select("payment_notifications_sent",
-        `?client_id=eq.${sub.client_id}&notif_type=eq.${notifType}&for_renewal_date=eq.${sub.next_renewal_date}`);
-      if (existing && existing.length > 0) continue;
-      // Mark as sent (deduplication)
-      await sb.insert("payment_notifications_sent", {
+        `?client_id=eq.${encodeURIComponent(sub.client_id)}&notif_type=eq.${notifType}&for_renewal_date=eq.${sub.next_renewal_date}`);
+      if (!existing || existing.length > 0) continue; // si no se puede comprobar, no dupliques avisos
+      // Mark as sent (deduplication) — solo avisa si el marcador se guardó
+      const marked = await sb.insert("payment_notifications_sent", {
         client_id: sub.client_id,
         notif_type: notifType,
         for_renewal_date: sub.next_renewal_date,
       });
+      if (!marked) continue;
       // Notify all admins
       await notifyAllAdmins(null, "payment", title, body, "client", sub.client_id);
     } catch (e) {
@@ -442,7 +480,7 @@ const mapCheckinRow = r => {
     }
   }
   return {
-    weight: r.weight_kg ? parseFloat(r.weight_kg) : null,
+    weight: r.weight_kg ? parseNum(r.weight_kg) : null,
     photo: r.photo_url || null,
     photoFront: r.photo_url || null,
     photoSide: r.photo_url_side || null,
@@ -473,8 +511,8 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
       age: c.age || 0, height: c.height_cm || 0, gender: c.gender || "", goal: c.goal || "",
       personalNotes: c.personal_notes || "", injuries: c.injuries || "",
       status: c.status || "active",
-      startDate: c.start_date || new Date().toISOString().slice(0, 10),
-      avatar: c.avatar || (c.name || "??").split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase(),
+      startDate: isValidDateStr(c.start_date) ? c.start_date : localToday(),
+      avatar: c.avatar || initialsOf(c.name),
       password: c.password || "",
       passwordChanged: c.password_changed || false,
       captador_id: c.captador_id || "",
@@ -497,8 +535,10 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   if (Array.isArray(weights)) {
     const wh = {};
     weights.forEach(w => {
+      const kg = parseNum(w.weight_kg);
+      if (!w.client_id || !isValidDateStr(w.date) || !isFinite(kg)) return;
       if (!wh[w.client_id]) wh[w.client_id] = [];
-      wh[w.client_id].push({ date: w.date, weight: parseFloat(w.weight_kg), _sbId: w.id });
+      wh[w.client_id].push({ date: w.date, weight: kg, _sbId: w.id });
     });
     Object.keys(wh).forEach(cid => { wh[cid].sort((a, b) => String(a.date).localeCompare(String(b.date))); });
     next.weightHistory = wh;
@@ -507,6 +547,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   if (Array.isArray(notes)) {
     const cn = {};
     notes.forEach(n => {
+      if (!n.client_id) return;
       if (!cn[n.client_id]) cn[n.client_id] = [];
       cn[n.client_id].push({ date: (n.created_at || "").slice(0, 10), note: n.note, type: n.type || "general", _sbId: n.id });
     });
@@ -516,6 +557,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   if (Array.isArray(clientData)) {
     next.routines = {}; next.diets = {};
     clientData.forEach(cd => {
+      if (!cd.client_id) return;
       if (cd.routine_json) next.routines[cd.client_id] = cd.routine_json;
       if (cd.diet_json)    next.diets[cd.client_id]    = cd.diet_json;
     });
@@ -525,6 +567,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   if (Array.isArray(checkins)) {
     const ci = {};
     checkins.forEach(r => {
+      if (!r.client_id || !r.week_number) return;
       if (!ci[r.client_id]) ci[r.client_id] = {};
       ci[r.client_id][r.week_number] = mapCheckinRow(r);
     });
@@ -534,7 +577,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   return next;
 };
 
-// ─── TOKENS ───────────────────────────────────────────────────────────────────
+// ─── COLORES ───────────────────────────────────────────────────────────────────
 const t = {
   bg:          "#0a0a0a",
   bgCard:      "#141414",
@@ -565,7 +608,9 @@ const GlobalStyles = () => (
   <style>{`
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap');
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-    html, body { height: 100%; overscroll-behavior: none; }
+    html, body { height: 100%; overscroll-behavior: none; overflow-x: hidden; }
+    img { max-width: 100%; }
+    button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid ${t.accent}; outline-offset: 2px; }
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
       background: ${t.bg};
@@ -688,7 +733,8 @@ const Av = ({ initials, size = 44 }) => (
 );
 
 // ─── INPUT ─────────────────────────────────────────────────────────────────────
-const Field = ({ label, value, onChange, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown }) => {
+const Field = ({ label, value, onChange, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown, autoComplete }) => {
+  const fieldId = useId();
   const [focus, setFocus] = useState(false);
   const [show, setShow] = useState(false);
   const isPass = type === "password";
@@ -696,14 +742,14 @@ const Field = ({ label, value, onChange, type = "text", placeholder = "", multil
   const base = { width: "100%", background: t.bgInput, border: `1.5px solid ${focus ? t.accent : t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 15, outline: "none", boxSizing: "border-box", transition: "border-color 0.15s", resize: "vertical" };
   return (
     <div style={{ marginBottom: 16 }}>
-      {label && <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>{label}</div>}
+      {label && <label htmlFor={fieldId} style={{ display: "block", color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>{label}</label>}
       <div style={{ position: "relative" }}>
         {multiline
-          ? <textarea value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows} style={base} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
-          : <input type={inputType} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown} placeholder={placeholder} style={{ ...base, paddingRight: (isPass || suffix) ? 44 : 16 }} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
+          ? <textarea id={fieldId} value={value ?? ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows} style={base} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
+          : <input id={fieldId} type={inputType} value={value ?? ""} autoComplete={autoComplete} inputMode={type === "number" ? "decimal" : type === "tel" ? "tel" : type === "email" ? "email" : undefined} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown} placeholder={placeholder} style={{ ...base, paddingRight: (isPass || suffix) ? 44 : 16 }} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
         }
         {isPass && (
-          <button onClick={() => setShow(s => !s)} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 44, background: "none", border: "none", cursor: "pointer", color: t.textSub, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <button type="button" aria-label={show ? "Ocultar contraseña" : "Mostrar contraseña"} onClick={() => setShow(s => !s)} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 44, background: "none", border: "none", cursor: "pointer", color: t.textSub, display: "flex", alignItems: "center", justifyContent: "center" }}>
             <Icon n={show ? "eyeoff" : "eye"} s={17} />
           </button>
         )}
@@ -739,7 +785,7 @@ const GuardBtn = ({ onClick, children, cooldown = 600, allowRapid = false, ...re
   return <button {...rest} onClick={handle} disabled={isDisabled}>{children}</button>;
 };
 
-const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, full, style: sx = {}, allowRapid = false }) => {
+const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, full, style: sx = {}, allowRapid = false, ...rest }) => {
   const [locked, setLocked] = useState(false);
   const vs = {
     primary: { bg: `linear-gradient(135deg, ${t.accent} 0%, ${t.accentDim} 100%)`, color: "#fff", bd: "none", shadow: `0 4px 16px ${t.accentGlow}` },
@@ -747,7 +793,7 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
     danger:  { bg: t.dangerAlpha, color: t.danger, bd: `1.5px solid rgba(224,90,90,0.2)`, shadow: "none" },
     text:    { bg: "transparent", color: t.accent, bd: "none", shadow: "none" },
   };
-  const ss = { sm: { p: "8px 16px", fs: 13 }, md: { p: "13px 22px", fs: 15 }, lg: { p: "16px 28px", fs: 16 } };
+  const ss = { sm: { p: "8px 16px", fs: 13, mh: 40 }, md: { p: "13px 22px", fs: 15, mh: 48 }, lg: { p: "16px 28px", fs: 16, mh: 54 } };
   const v = vs[variant], s = ss[size];
   const isDisabled = disabled || locked;
   const handleClick = async (e) => {
@@ -757,7 +803,7 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
     try { await onClick(e); } finally { setTimeout(() => setLocked(false), 600); }
   };
   return (
-    <button onClick={handleClick} disabled={isDisabled} style={{ background: v.bg, color: v.color, border: v.bd, boxShadow: v.shadow, padding: s.p, fontSize: s.fs, fontWeight: 700, borderRadius: 12, cursor: isDisabled ? "not-allowed" : "pointer", opacity: isDisabled ? 0.45 : 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, transition: "transform 0.1s, opacity 0.15s", width: full ? "100%" : undefined, letterSpacing: "0.01em", ...sx }}
+    <button {...rest} onClick={handleClick} disabled={isDisabled} style={{ background: v.bg, color: v.color, border: v.bd, boxShadow: v.shadow, padding: s.p, minHeight: s.mh, fontSize: s.fs, fontWeight: 700, borderRadius: 12, cursor: isDisabled ? "not-allowed" : "pointer", opacity: isDisabled ? 0.45 : 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, transition: "transform 0.1s, opacity 0.15s", width: full ? "100%" : undefined, letterSpacing: "0.01em", ...sx }}
       onMouseDown={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(0.97)"; }}
       onMouseUp={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(1)"; }}
       onTouchStart={e => { if (!isDisabled) e.currentTarget.style.transform = "scale(0.97)"; }}
@@ -770,7 +816,10 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
 
 // ─── CARD ─────────────────────────────────────────────────────────────────────
 const Card = ({ children, onClick, style: sx = {}, accent }) => (
-  <div onClick={onClick ? guardClick(onClick, 400) : undefined} style={{
+  <div onClick={onClick ? guardClick(onClick, 400) : undefined}
+    role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined}
+    onKeyDown={onClick ? e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(e); } } : undefined}
+    style={{
     background: accent
       ? `linear-gradient(135deg, rgba(229,140,196,0.1) 0%, ${t.bgCard} 60%)`
       : `linear-gradient(135deg, ${t.bgCard} 0%, #101010 100%)`,
@@ -796,7 +845,8 @@ const Card = ({ children, onClick, style: sx = {}, accent }) => (
 const Sep = ({ margin = 20 }) => <div style={{ height: 1, background: t.border, margin: `${margin}px 0` }} />;
 
 // ─── WEIGHT CHART ─────────────────────────────────────────────────────────────
-const WeightChart = ({ data }) => {
+const WeightChart = ({ data: rawData }) => {
+  const data = asArray(rawData).filter(d => d && isFinite(parseNum(d.weight))).map(d => ({ ...d, weight: parseNum(d.weight) }));
   // Unique IDs per instance to avoid SVG defs collisions when rendered multiple times
   const uid = useMemo(() => Math.random().toString(36).slice(2, 7), []);
   const gradId = `wc-grad-${uid}`;
@@ -823,7 +873,7 @@ const WeightChart = ({ data }) => {
             {last}<span style={{ fontSize: 16, fontWeight: 500, color: t.textSub, marginLeft: 4 }}>kg</span>
           </div>
           <div style={{ fontSize: 13, color: up ? t.warn : t.accent, fontWeight: 600, marginTop: 4 }}>
-            {up ? "▲" : "▼"} {Math.abs(diff)} kg desde inicio
+            {parseFloat(diff) === 0 ? "— Sin cambio desde inicio" : `${up ? "▲" : "▼"} ${Math.abs(diff)} kg desde inicio`}
           </div>
         </div>
         <div style={{ textAlign: "right" }}>
@@ -880,7 +930,7 @@ const AccessRequestForm = ({ onClose }) => {
   );
 
   const next = () => {
-    if (!f.phone.trim()) return setErr("Pon tu número de teléfono");
+    if (validatePhone(f.phone, { required: true })) return setErr("Pon un teléfono válido");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) return setErr("Pon un email válido");
     if (!f.instagram.trim().replace(/^@+/, "")) return setErr("Pon tu Instagram");
     if (!f.nombre.trim()) return setErr("Pon tu nombre");
@@ -909,7 +959,7 @@ const AccessRequestForm = ({ onClose }) => {
     const res = await sb.insert("access_requests", {
       name: `${f.nombre.trim()} ${f.apellidos.trim()}`,
       phone: f.phone.trim(),
-      instagram: f.instagram.trim().replace(/^@+/, "").replace(/\s+/g, ""),
+      instagram: f.instagram.trim().replace(/^@+/, "").replace(/[^A-Za-z0-9._]/g, ""),
       message,
       status: "pending",
     });
@@ -933,7 +983,7 @@ const AccessRequestForm = ({ onClose }) => {
     <Card accent style={{ padding: "28px 24px", marginTop: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
         <div style={{ fontSize: 20, fontWeight: 800, color: t.text, letterSpacing: "-0.02em" }}>📩 Solicitar acceso</div>
-        <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, fontSize: 18, lineHeight: 1, padding: 2 }}>×</button>
+        <button onClick={onClose} aria-label="Cerrar formulario" style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, fontSize: 20, lineHeight: 1, minWidth: 40, minHeight: 40 }}>×</button>
       </div>
       <div style={{ fontSize: 13, color: t.textSub, marginBottom: 20 }}>
         {step === 1 ? "Solicita tu acceso a GluteFactoryy. Déjanos tus datos y te contactamos por WhatsApp 💗" : "¿Y AHORA QUÉ?"}
@@ -971,11 +1021,9 @@ const AccessRequestForm = ({ onClose }) => {
           {label("¿QUÉ INVERSIÓN ESTÁS DISPUESTA A HACER EN TI? *")}
           {choices("inversion", ["Menos de 100 €/mes", "Entre 100 y 150 €/mes", "Entre 150 y 200 €/mes", "Más de 200 €/mes"])}
           {label("PROTECCIÓN DE DATOS *")}
-          <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", marginBottom: 8, userSelect: "none" }}>
-            <div onClick={() => set("privacidad", !f.privacidad)} style={{ width: 22, height: 22, borderRadius: 6, border: `1.5px solid ${f.privacidad ? t.accent : t.border}`, background: f.privacidad ? t.accent : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.15s", marginTop: 1 }}>
-              {f.privacidad && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>}
-            </div>
-            <span onClick={() => set("privacidad", !f.privacidad)} style={{ fontSize: 13, color: t.textSub, fontWeight: 600, lineHeight: 1.45 }}>
+          <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", marginBottom: 8, userSelect: "none", minHeight: 40 }}>
+            <input type="checkbox" checked={f.privacidad} onChange={e => set("privacidad", e.target.checked)} style={{ width: 22, height: 22, flexShrink: 0, marginTop: 1, accentColor: t.accent }}/>
+            <span style={{ fontSize: 13, color: t.textSub, fontWeight: 600, lineHeight: 1.45 }}>
               He leído y acepto la política de privacidad y autorizo el uso de mis datos para ser contactada.
             </span>
           </label>
@@ -1048,6 +1096,8 @@ const Login = () => {
   }, []);
 
   const go = async () => {
+    if (loading) return;
+    if (!user.trim() || !pass) { setErr("Pon tu usuario y tu contraseña"); return; }
     setLoading(true); setErr("");
     const ok = await login(user, pass);
     if (ok === "blocked") {
@@ -1086,15 +1136,13 @@ const Login = () => {
           <div style={{ fontSize: 20, fontWeight: 800, color: t.text, marginBottom: 4, letterSpacing: "-0.02em" }}>Bienvenida</div>
           <div style={{ fontSize: 14, color: t.textSub, marginBottom: 24 }}>Bienvenida a la familia de Glute Factoryy.</div>
 
-          <Field label="USUARIO" value={user} onChange={setUser} placeholder="Tu usuario" onKeyDown={e => e.key === "Enter" && go()} />
-          <Field label="CONTRASEÑA" value={pass} onChange={setPass} type="password" placeholder="••••••••" onKeyDown={e => e.key === "Enter" && go()} />
+          <Field label="USUARIO" value={user} onChange={setUser} placeholder="Tu usuario" autoComplete="username" onKeyDown={e => e.key === "Enter" && go()} />
+          <Field label="CONTRASEÑA" value={pass} onChange={setPass} type="password" placeholder="••••••••" autoComplete="current-password" onKeyDown={e => e.key === "Enter" && go()} />
 
           {/* Remember me checkbox */}
-          <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "4px 0", marginBottom: 16, userSelect: "none" }}>
-            <div onClick={() => setRemember(!remember)} style={{ width: 22, height: 22, borderRadius: 6, border: `1.5px solid ${remember ? t.accent : t.border}`, background: remember ? t.accent : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.15s" }}>
-              {remember && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>}
-            </div>
-            <span onClick={() => setRemember(!remember)} style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>Recordar mi sesión en este dispositivo</span>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "4px 0", marginBottom: 16, userSelect: "none", minHeight: 40 }}>
+            <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ width: 22, height: 22, flexShrink: 0, accentColor: t.accent }}/>
+            <span style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>Recordar mi sesión en este dispositivo</span>
           </label>
 
           {err && (
@@ -1135,13 +1183,15 @@ const ClientChat = ({ client, isAdmin }) => {
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const bottomRef = useRef(null);
 
-  const clientId = isAdmin ? client.id : client.id;
+  const clientId = client?.id;
 
   const load = async () => {
-    const rows = await sb.select("client_messages", `?client_id=eq.${clientId}&order=created_at`);
-    if (rows) setMessages(rows);
+    if (!clientId) { setLoading(false); return; }
+    const rows = await sb.select("client_messages", `?client_id=eq.${encodeURIComponent(clientId)}&order=created_at`);
+    if (rows) { setMessages(rows); setLoadError(false); } else setLoadError(true);
     setLoading(false);
   };
 
@@ -1156,7 +1206,7 @@ const ClientChat = ({ client, isAdmin }) => {
           const admins = await sb.select("admins", `?id=eq.${currentUser.id}`);
           const lastRead = admins?.[0]?.last_read || {};
           lastRead[clientId] = new Date().toISOString();
-          await sb.upsert("admins", { id: currentUser.id, name: currentUser.name, email: currentUser.email, password: currentUser.password, role: currentUser.role, last_read: lastRead });
+          await sb.patch("admins", `id=eq.${encodeURIComponent(currentUser.id)}`, { last_read: lastRead });
         } catch {}
       };
       markRead();
@@ -1164,7 +1214,7 @@ const ClientChat = ({ client, isAdmin }) => {
   }, [clientId, isAdmin]);
 
   const send = async () => {
-    if (!text.trim()) return;
+    if (!text.trim() || sending || !currentUser) return;
     setSending(true);
     const msgRes = await sb.insert("client_messages", {
       client_id: clientId,
@@ -1188,13 +1238,12 @@ const ClientChat = ({ client, isAdmin }) => {
   };
 
   const fmtTime = ts => {
-    try {
-      const d = new Date(ts);
-      return `${d.getDate()}/${d.getMonth()+1} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
-    } catch { return ""; }
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return "";
+    return `${d.getDate()}/${d.getMonth()+1} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
   };
 
-  const isMe = msg => msg.sender_id === currentUser.id;
+  const isMe = msg => msg.sender_id === currentUser?.id;
   const isAdmin_ = msg => msg.sender_role === "admin" || msg.sender_role === "superadmin";
 
   return (
@@ -1202,7 +1251,12 @@ const ClientChat = ({ client, isAdmin }) => {
       {/* Messages */}
       <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16 }}>
         {loading && <div style={{ textAlign:"center", color:t.textSub, fontSize:14, padding:20, animation:"pulse 1.5s infinite" }}>Cargando mensajes...</div>}
-        {!loading && messages.length === 0 && (
+        {!loading && loadError && (
+          <div style={{ textAlign:"center", color:t.danger, fontSize:14, padding:24 }}>
+            No se pudieron cargar los mensajes. <button onClick={load} style={{ background:"none", border:"none", color:t.accent, fontWeight:800, cursor:"pointer", fontFamily:"inherit", fontSize:14, minHeight:40 }}>Reintentar</button>
+          </div>
+        )}
+        {!loading && !loadError && messages.length === 0 && (
           <div style={{ textAlign:"center", color:t.textSub, fontSize:14, padding:40 }}>
             <div style={{ fontSize:28, marginBottom:8 }}>💬</div>
             Aún no hay mensajes. ¡Empieza la conversación!
@@ -1219,7 +1273,7 @@ const ClientChat = ({ client, isAdmin }) => {
                 </div>
               )}
               <div style={{ maxWidth:"80%", background: me ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: me ? "none" : `1.5px solid ${t.border}`, borderRadius: me ? "16px 16px 4px 16px" : "16px 16px 16px 4px", padding:"10px 14px", boxShadow: me ? `0 4px 14px ${t.accentGlow}` : "0 2px 8px rgba(0,0,0,0.2)" }}>
-                <div style={{ fontSize:14, color: me ? "white" : t.text, lineHeight:1.5 }}>{m.message}</div>
+                <div style={{ fontSize:14, color: me ? "white" : t.text, lineHeight:1.5, wordBreak:"break-word", whiteSpace:"pre-wrap" }}>{m.message}</div>
               </div>
               <div style={{ fontSize:10, color:t.textDim, marginTop:3, marginLeft:4, marginRight:4 }}>{fmtTime(m.created_at)}</div>
             </div>
@@ -1230,14 +1284,14 @@ const ClientChat = ({ client, isAdmin }) => {
 
       {/* Input */}
       <div style={{ display:"flex", gap:10, paddingTop:12, borderTop:`1px solid ${t.border}` }}>
-        <input value={text} onChange={e => setText(e.target.value)}
+        <input value={text} onChange={e => setText(e.target.value)} aria-label="Escribe un mensaje"
           onKeyDown={e => e.key === "Enter" && !e.shiftKey && send()}
           placeholder="Escribe un mensaje..."
-          style={{ flex:1, background:t.bgInput, border:`1.5px solid ${t.border}`, borderRadius:12, padding:"12px 16px", color:t.text, fontSize:14, fontFamily:"inherit", outline:"none" }}
+          style={{ flex:1, minWidth:0, background:t.bgInput, border:`1.5px solid ${t.border}`, borderRadius:12, padding:"12px 16px", color:t.text, fontSize:14, fontFamily:"inherit", outline:"none" }}
           onFocus={e => e.target.style.borderColor = t.accent}
           onBlur={e => e.target.style.borderColor = t.border}
         />
-        <button onClick={send} disabled={sending || !text.trim()}
+        <button onClick={send} disabled={sending || !text.trim()} aria-label="Enviar mensaje"
           style={{ background:`linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border:"none", borderRadius:12, width:48, height:48, display:"flex", alignItems:"center", justifyContent:"center", cursor: text.trim() ? "pointer" : "not-allowed", opacity: text.trim() ? 1 : 0.4, flexShrink:0, fontSize:20 }}>
           ➤
         </button>
@@ -1253,8 +1307,10 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
   const [newPass2, setNewPass2] = useState("");
   const [err, setErr] = useState("");
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const save = async () => {
+    if (saving || saved) return;
     setErr("");
     if (!current) { setErr("Introduce tu contraseña actual"); return; }
     const user = db.users.find(u => u.clientId === client.id);
@@ -1263,8 +1319,11 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
     if (newPass !== newPass2) { setErr("Las contraseñas no coinciden"); return; }
 
-    const res = await sb.upsert("clients", { id: client.id, user_id: client.userId, name: client.name, email: client.email || null, password: newPass, password_changed: true });
+    setSaving(true);
+    const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { password: newPass, password_changed: true });
+    setSaving(false);
     if (!res) { setErr(sbErr("No se pudo guardar la contraseña")); return; }
+    updateRemembered(client.email, newPass);
     setDb(p => ({
       ...p,
       clients: p.clients.map(c => c.id === client.id ? { ...c, password: newPass, passwordChanged: true } : c),
@@ -1282,7 +1341,7 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
       <Field label="REPETIR NUEVA CONTRASEÑA" value={newPass2} onChange={setNewPass2} type="password"/>
       {err && <div style={{ color: t.danger, fontSize: 13, marginBottom: 12 }}>{err}</div>}
       {saved && <div style={{ color: t.accent, fontSize: 13, marginBottom: 12 }}>✅ Contraseña actualizada</div>}
-      <Btn onClick={save} full>{saved ? "✓ Guardada" : "Cambiar contraseña"}</Btn>
+      <Btn onClick={save} disabled={saving || saved} full>{saving ? "Guardando..." : saved ? "✓ Guardada" : "Cambiar contraseña"}</Btn>
     </Card>
   );
 };
@@ -1303,11 +1362,9 @@ const ClientApp = () => {
     if (!client) return;
     (async () => {
       try {
-        const rows = await sb.select("client_questionnaires", `?client_id=eq.${client.id}`);
-        setHasQuestionnaire(rows && rows.length > 0);
-      } catch {
-        setHasQuestionnaire(false);
-      }
+        const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}`);
+        if (rows) setHasQuestionnaire(rows.length > 0); // si falla la carga, no afirmes que falta
+      } catch {}
     })();
   }, [client?.id]);
 
@@ -1335,7 +1392,7 @@ const ClientApp = () => {
   const notes   = db.coachNotes[client.id] || [];
 
   // Show onboarding if profile is incomplete (no goal set)
-  const profileComplete = client.goal && client.goal.trim().length > 0;
+  const profileComplete = String(client.goal || "").trim().length > 0;
   if (!profileComplete) {
     return <ClientOnboarding client={client} db={db} setDb={setDb} onDone={() => {}} />;
   }
@@ -1393,8 +1450,8 @@ const ClientApp = () => {
               {tab === "chat"     && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Chat 💬</div>}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => setShowSettings(true)} style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, fontSize: 18 }}>⚙️</button>
-              <button onClick={logout} style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
+              <button onClick={() => setShowSettings(true)} aria-label="Mis ajustes" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, fontSize: 18 }}>⚙️</button>
+              <button onClick={logout} aria-label="Cerrar sesión" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
                 <Icon n="logout" s={17}/>
               </button>
             </div>
@@ -1417,7 +1474,7 @@ const ClientApp = () => {
         {navItems.map(item => {
           const active = tab === item.id;
           return (
-            <button key={item.id} onClick={() => setTab(item.id)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "6px 0", fontFamily: "inherit" }}>
+            <button key={item.id} onClick={() => setTab(item.id)} aria-label={item.label} aria-current={active ? "page" : undefined} style={{ flex: 1, minHeight: 52, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "6px 0", fontFamily: "inherit" }}>
               <div style={{ width: item.primary ? 48 : 44, height: item.primary ? 34 : 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 10, background: active ? t.accentAlpha : (item.primary ? "rgba(229,140,196,0.06)" : "transparent"), border: item.primary ? `1px solid ${active ? "rgba(229,140,196,0.45)" : "rgba(229,140,196,0.18)"}` : "1px solid transparent", transition: "background 0.2s", color: active ? t.accent : (item.primary ? t.textSub : t.textDim) }}>
                 <Icon n={item.icon} s={item.primary ? 22 : 20}/>
               </div>
@@ -1430,14 +1487,17 @@ const ClientApp = () => {
   );
 };
 
-const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuestionnaire, hasQuestionnaire }) => {
+const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin, onGoTo, onGoToQuestionnaire, hasQuestionnaire }) => {
   const { subscriptions } = useApp();
-  const mySub = (subscriptions || []).find(x => x.client_id === client.id);
-  const fmtD = ds => ds ? new Date(ds + "T00:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" }) : "—";
+  const weights = asArray(rawWeights).filter(w => w && isFinite(parseNum(w.weight)));
+  const notes = asArray(rawNotes);
+  const mySub = (subscriptions || []).find(x => x.client_id === client.id && x.active !== false);
+  const fmtD = fmtDateEs;
   const lastW = weights.slice(-1)[0];
   const prevW = weights.slice(-2,-1)[0];
-  const diff  = lastW && prevW ? (lastW.weight - prevW.weight).toFixed(1) : null;
-  const weeks = Math.floor((new Date() - new Date(client.startDate)) / 86400000 / 7);
+  const diff  = lastW && prevW ? (parseNum(lastW.weight) - parseNum(prevW.weight)).toFixed(1) : null;
+  const startMs = isValidDateStr(client.startDate) ? new Date(client.startDate + "T00:00:00").getTime() : NaN;
+  const weeks = isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 86400000 / 7)) : 0;
   const lastNote = notes[0];
 
   // Check if check-in is pending this week
@@ -1478,7 +1538,7 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuesti
             <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 4 }}>Cuestionario inicial pendiente</div>
             <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 12 }}>Rellena este cuestionario para que tu coach pueda personalizar tu plan al máximo. Son solo unos minutos.</div>
             <button onClick={onGoToQuestionnaire}
-              style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(229,140,196,0.3)" }}>
+              style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", minHeight: 40, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(229,140,196,0.3)" }}>
               Rellenar ahora →
             </button>
           </div>
@@ -1491,7 +1551,7 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuesti
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 3 }}>💰 TU CUOTA{mySub.plan_type ? ` · ${PLAN_LABELS[mySub.plan_type] || mySub.plan_type}` : ""}</div>
-              <div style={{ fontSize: 22, fontWeight: 900, color: t.text }}>{mySub.price ?? "—"} €</div>
+              <div style={{ fontSize: 22, fontWeight: 900, color: t.text }}>{isFinite(parseNum(mySub.price)) ? parseNum(mySub.price) : "—"} €</div>
             </div>
             <div style={{ textAlign: "right" }}>
               <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, marginBottom: 3 }}>PRÓXIMA RENOVACIÓN</div>
@@ -1521,8 +1581,8 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuesti
             {lastW?.weight ?? "—"}
             <span style={{ fontSize: 14, color: t.textSub, fontWeight: 500, marginLeft: 3 }}>kg</span>
           </div>
-          {diff && <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600, color: parseFloat(diff) > 0 ? t.warn : t.accent }}>
-            {parseFloat(diff) > 0 ? "▲" : "▼"} {Math.abs(diff)} kg esta semana
+          {diff && parseFloat(diff) !== 0 && <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600, color: parseFloat(diff) > 0 ? t.warn : t.accent }}>
+            {parseFloat(diff) > 0 ? "▲" : "▼"} {Math.abs(diff)} kg desde el registro anterior
           </div>}
         </Card>
         <Card style={{ padding: "18px 16px" }}>
@@ -1561,7 +1621,7 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuesti
 };
 
 // ─── RoutineDayDetail — full screen day view ──────────────────────────────────
-const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
+const RoutineDayDetail = ({ day: rawDay, dayIndex, totalDays, onBack }) => { const day = { name: "Día", exercises: [], ...(rawDay || {}) }; const exercises = asArray(day.exercises).filter(Boolean); return (
   <div style={{ animation: "fadeUp 0.22s ease" }}>
     {/* Back header */}
     <button onClick={onBack}
@@ -1577,15 +1637,15 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
         </div>
         <div>
           <div style={{ fontSize: 19, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{day.name}</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>{day.exercises.length} ejercicios · Día {dayIndex + 1} de {totalDays}</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>{exercises.length} ejercicios · Día {dayIndex + 1} de {totalDays}</div>
         </div>
       </div>
     </div>
 
     {/* Exercise list */}
     <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
-      {day.exercises.map((ex, j) => {
-        const detailed = ex.setsList && ex.setsList.length > 0;
+      {exercises.map((ex, j) => {
+        const detailed = asArray(ex.setsList).length > 0;
         return (
           <div key={j} style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 14, padding: "14px 16px", display: "flex", alignItems: "flex-start", gap: 14 }}>
             {/* Index */}
@@ -1607,7 +1667,7 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
                       <div style={{ textAlign: "center" }}>RIR / PESO</div>
                     </div>
                     {ex.setsList.map((s, idx) => (
-                      <div key={s.id || idx} style={{ display: "grid", gridTemplateColumns: "28px 1fr 1fr", gap: 8, padding: "4px 0", borderBottom: idx < ex.setsList.length - 1 ? `1px solid rgba(255,255,255,0.04)` : "none" }}>
+                      <div key={s.id || idx} style={{ display: "grid", gridTemplateColumns: "28px 1fr 1fr", gap: 8, padding: "4px 0", borderBottom: idx < asArray(ex.setsList).length - 1 ? `1px solid rgba(255,255,255,0.04)` : "none" }}>
                         <div style={{ textAlign: "center", fontSize: 11, fontWeight: 900, color: t.accent }}>{idx + 1}</div>
                         <div style={{ textAlign: "center", fontSize: 12, fontWeight: 700, color: t.text }}>{s.reps}</div>
                         <div style={{ textAlign: "center", fontSize: 12, fontWeight: 600, color: s.rir ? t.text : t.textDim }}>{s.rir || "—"}</div>
@@ -1655,12 +1715,15 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
       </div>
     )}
   </div>
-);
+  );
+};
 
 // ─── CRoutine — client routine view ──────────────────────────────────────────
 const CRoutine = ({ routine }) => {
   const [selectedDay, setSelectedDay] = useState(null);
-  const pdfCard = routine && routine.pdf_url ? (
+  const days = asArray(routine?.days).filter(Boolean);
+  const pdfUrl = safeHttpsUrl(routine?.pdf_url);
+  const pdfCard = pdfUrl ? (
     <Card accent style={{ marginBottom: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(229,140,196,0.18)", border: "1.5px solid rgba(229,140,196,0.4)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>📄</div>
@@ -1669,14 +1732,14 @@ const CRoutine = ({ routine }) => {
           <div style={{ fontSize: 12, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{routine.pdf_name || "rutina.pdf"}</div>
         </div>
       </div>
-      <a href={routine.pdf_url} target="_blank" rel="noopener noreferrer"
+      <a href={pdfUrl} target="_blank" rel="noopener noreferrer"
         style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 14, background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 12, padding: "13px 22px", fontSize: 15, fontWeight: 700, textDecoration: "none", boxShadow: `0 4px 16px ${t.accentGlow}` }}>
         Ver mi rutina (PDF)
       </a>
     </Card>
   ) : null;
   // Empty state — no routine yet, or routine with no days (PDF-only routine shows just the PDF)
-  if (!routine || !routine.days || routine.days.length === 0) {
+  if (!routine || days.length === 0) {
     if (pdfCard) return <div>{pdfCard}</div>;
     return (
       <Card style={{ textAlign: "center", padding: "40px 20px" }}>
@@ -1690,13 +1753,13 @@ const CRoutine = ({ routine }) => {
   }
 
   // Day detail view
-  if (selectedDay !== null) {
-    const day = routine.days[selectedDay];
+  if (selectedDay !== null && days[selectedDay]) {
+    const day = days[selectedDay];
     return (
       <RoutineDayDetail
         day={day}
         dayIndex={selectedDay}
-        totalDays={routine.days.length}
+        totalDays={days.length}
         onBack={() => setSelectedDay(null)}
       />
     );
@@ -1708,11 +1771,11 @@ const CRoutine = ({ routine }) => {
       {pdfCard}
       <div style={{ marginBottom: 18 }}>
         <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>{routine.name}</div>
-        <div style={{ fontSize: 12, color: t.textDim, marginTop: 2 }}>{routine.days.length} días de entrenamiento</div>
+        <div style={{ fontSize: 12, color: t.textDim, marginTop: 2 }}>{days.length} días de entrenamiento</div>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {routine.days.map((day, i) => (
-          <button key={day.id} onClick={() => setSelectedDay(i)}
+        {days.map((day, i) => (
+          <button key={day.id || i} onClick={() => setSelectedDay(i)}
             style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, cursor: "pointer", fontFamily: "inherit", textAlign: "left", width: "100%", transition: "border-color 0.15s, transform 0.1s" }}
             onMouseEnter={e => { e.currentTarget.style.borderColor = "rgba(229,140,196,0.3)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
             onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.transform = "none"; }}
@@ -1726,7 +1789,7 @@ const CRoutine = ({ routine }) => {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{day.name}</div>
               <div style={{ fontSize: 12, color: t.textSub, marginTop: 3 }}>
-                {day.exercises.length} ejercicios
+                {exercises.length} ejercicios
                 {day.coachTip ? " · 💡 Recomendaciones" : ""}
               </div>
             </div>
@@ -1753,9 +1816,10 @@ const SECTION_CONFIG = {
 };
 
 // Section block (protein / carbs / fats / extras / intraWorkout)
-const MealSection = ({ section }) => {
+const MealSection = ({ section: rawSection }) => {
+  const section = rawSection || {};
   const cfg = SECTION_CONFIG[section.type] || SECTION_CONFIG.extras;
-  const items = section.items || [];
+  const items = asArray(section.items).filter(Boolean);
   return (
     <div style={{ background: cfg.bg, border: `1px solid ${cfg.border}`, borderRadius: 12, padding: "12px 14px", marginBottom: 8 }}>
       {/* Section header */}
@@ -1769,13 +1833,13 @@ const MealSection = ({ section }) => {
       {/* Items */}
       <div>
         {items.map((item, i) => {
-          const hasComponents = item.components && item.components.length > 1;
+          const hasComponents = asArray(item.components).length > 1;
           return (
             <div key={item.id || i} style={{ padding: "9px 0", borderBottom: i < items.length - 1 ? `1px solid rgba(255,255,255,0.05)` : "none" }}>
               {hasComponents ? (
                 <>
                   <div style={{ fontSize: 11, fontWeight: 700, color: cfg.color, letterSpacing: "0.04em", marginBottom: 6 }}>OPCIÓN {String.fromCharCode(65 + i)} · combinación</div>
-                  {item.components.map(comp => (
+                  {asArray(item.components).map(comp => (
                     <div key={comp.id} style={{ display: "flex", alignItems: "center", gap: 10, paddingLeft: 8, marginBottom: 4 }}>
                       <div style={{ width: 28, height: 28, borderRadius: 7, background: "rgba(255,255,255,0.05)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, flexShrink: 0 }}>
                         {comp.emoji || "🍽️"}
@@ -1806,7 +1870,8 @@ const MealSection = ({ section }) => {
 };
 
 // Meal card (expandable)
-const MealCard = ({ meal, index }) => {
+const MealCard = ({ meal: rawMeal, index }) => {
+  const meal = rawMeal || {};
   const [open, setOpen] = useState(index === 0);
   return (
     <div style={{ borderRadius: 18, overflow: "hidden", border: `1.5px solid ${open ? "rgba(229,140,196,0.3)" : t.border}`, background: t.bgCard, marginBottom: 12, transition: "border-color 0.2s" }}>
@@ -1822,7 +1887,7 @@ const MealCard = ({ meal, index }) => {
           <div style={{ fontSize: 12, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meal.subtitle}{meal.time ? ` · ${meal.time}` : ""}</div>
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
-          <Pill>{meal.kcal} kcal</Pill>
+          <Pill>{isFinite(parseNum(meal.kcal)) ? parseNum(meal.kcal) : "—"} kcal</Pill>
           <div style={{ color: open ? t.accent : t.textDim, transition: "transform 0.2s, color 0.2s", transform: open ? "rotate(180deg)" : "none" }}>
             <Icon n="down" s={16}/>
           </div>
@@ -1833,7 +1898,7 @@ const MealCard = ({ meal, index }) => {
       {open && (
         <div style={{ padding: "0 14px 14px", animation: "fadeUp 0.2s ease" }}>
           <div style={{ height: 1, background: t.border, marginBottom: 14 }}/>
-          {meal.sections && meal.sections.map((section, si) => (
+          {asArray(meal.sections).map((section, si) => (
             <MealSection key={section.id || si} section={section}/>
           ))}
         </div>
@@ -1844,14 +1909,16 @@ const MealCard = ({ meal, index }) => {
 
 // ─── CDiet — main client diet view (v1.2) ─────────────────────────────────────
 const CDiet = ({ diet }) => {
-  if (!diet || (!diet.pdf_url && !(diet.meals && diet.meals.length))) return <Empty icon="food" text="Sin dieta asignada aún" />;
-  const hasMeals = !!(diet.meals && diet.meals.length);
-
+  const meals = asArray(diet?.meals).filter(Boolean);
+  const pdfUrl = safeHttpsUrl(diet?.pdf_url);
+  if (!diet || (!pdfUrl && !meals.length)) return <Empty icon="food" text="Sin dieta asignada aún" />;
+  const hasMeals = meals.length > 0;
+  const macroVal = v => isFinite(parseNum(v)) ? parseNum(v) : "—";
   const macros = [
-    { label: "Kcal",     value: diet.calories,        color: t.warn    },
-    { label: "Proteína", value: diet.protein + "g",   color: t.accent  },
-    { label: "Carbos",   value: diet.carbs + "g",     color: "#a78bfa" },
-    { label: "Grasa",    value: diet.fat + "g",       color: t.textSub },
+    { label: "Kcal",     value: macroVal(diet.calories),        color: t.warn    },
+    { label: "Proteína", value: macroVal(diet.protein) + "g",   color: t.accent  },
+    { label: "Carbos",   value: macroVal(diet.carbs) + "g",     color: "#a78bfa" },
+    { label: "Grasa",    value: macroVal(diet.fat) + "g",       color: t.textSub },
   ];
 
   return (
@@ -1864,7 +1931,7 @@ const CDiet = ({ diet }) => {
       )}
 
       {/* Dieta en PDF */}
-      {diet.pdf_url && (
+      {pdfUrl && (
         <Card accent style={{ marginBottom: 16 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(229,140,196,0.18)", border: "1.5px solid rgba(229,140,196,0.4)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>📄</div>
@@ -1873,7 +1940,7 @@ const CDiet = ({ diet }) => {
               <div style={{ fontSize: 12, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{diet.pdf_name || "dieta.pdf"}</div>
             </div>
           </div>
-          <a href={diet.pdf_url} target="_blank" rel="noopener noreferrer"
+          <a href={pdfUrl} target="_blank" rel="noopener noreferrer"
             style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 14, background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 12, padding: "13px 22px", fontSize: 15, fontWeight: 700, textDecoration: "none", boxShadow: `0 4px 16px ${t.accentGlow}` }}>
             Ver mi dieta (PDF)
           </a>
@@ -1895,7 +1962,7 @@ const CDiet = ({ diet }) => {
       )}
 
       {/* Recommendations / notes from coach */}
-      {diet.notes && diet.notes.trim() && (
+      {typeof diet.notes === "string" && diet.notes.trim() && (
         <div style={{ background: "linear-gradient(135deg, rgba(240,160,48,0.1), rgba(240,160,48,0.03))", border: "1.5px solid rgba(240,160,48,0.25)", borderRadius: 14, padding: "14px 16px", marginBottom: 16 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: "#f0a030", letterSpacing: "0.05em", marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
             📝 RECOMENDACIONES DE TU COACH
@@ -1906,7 +1973,7 @@ const CDiet = ({ diet }) => {
 
       {/* Meal cards */}
       <div>
-        {(diet.meals || []).map((meal, i) => (
+        {meals.map((meal, i) => (
           <MealCard key={meal.id || i} meal={meal} index={i}/>
         ))}
       </div>
@@ -1914,13 +1981,20 @@ const CDiet = ({ diet }) => {
   );
 };
 
-const CWeight = ({ client, weights, db, setDb }) => {
+const CWeight = ({ client, weights: rawWeights, db, setDb }) => {
+  const weights = asArray(rawWeights);
   const [val, setVal] = useState("");
+  const [saving, setSaving] = useState(false);
   const add = async () => {
-    const w = parseFloat(val); if (isNaN(w)) return;
-    const date = new Date().toISOString().slice(0, 10);
+    if (saving) return;
+    const w = parseNum(val);
+    const wErr = validateWeight(w, { required: true });
+    if (wErr) return alert(wErr);
+    const date = localToday();
+    setSaving(true);
     // Update local state
     const res = await saveWeightEntry(client.id, date, w);
+    setSaving(false);
     if (!res) return alert(sbErr("No se pudo guardar el peso"));
     setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: [...(p.weightHistory[client.id]||[]).filter(e => e.date !== date), { date, weight: w }].sort((a,b)=>(a.date||"").localeCompare(b.date||"")) } }));
     setVal("");
@@ -1934,9 +2008,9 @@ const CWeight = ({ client, weights, db, setDb }) => {
       <Card>
         <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 12 }}>REGISTRAR HOY</div>
         <div style={{ display: "flex", gap: 10 }}>
-          <input value={val} onChange={e => setVal(e.target.value)} type="number" step="0.1" placeholder="ej: 75.5"
+          <input value={val} onChange={e => setVal(e.target.value)} type="number" inputMode="decimal" step="0.1" placeholder="ej: 65,5" aria-label="Tu peso de hoy en kilos"
             style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 16, fontFamily: "inherit", outline: "none" }}/>
-          <Btn onClick={add} style={{ paddingLeft: 18, paddingRight: 18 }}><Icon n="plus" s={17}/></Btn>
+          <Btn onClick={add} disabled={saving} aria-label="Guardar peso" style={{ paddingLeft: 18, paddingRight: 18 }}><Icon n="plus" s={17}/></Btn>
         </div>
       </Card>
 
@@ -1944,6 +2018,7 @@ const CWeight = ({ client, weights, db, setDb }) => {
       <div>
         <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>HISTORIAL</div>
         <Card>
+          {weights.length === 0 && <div style={{ color: t.textSub, fontSize: 14, padding: "8px 0" }}>Aún no tienes registros de peso.</div>}
           {[...weights].reverse().slice(0,10).map((w,i,arr) => (
             <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "13px 0", borderBottom: i < arr.length-1 ? `1px solid ${t.border}` : "none" }}>
               <span style={{ fontSize: 14, color: t.textSub }}>{w.date}</span>
@@ -1956,7 +2031,7 @@ const CWeight = ({ client, weights, db, setDb }) => {
   );
 };
 
-const CNotes = ({ client, notes }) => (
+const CNotes = ({ client, notes: rawNotes }) => { const notes = asArray(rawNotes); return (
   <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
     {client.injuries && (
       <div style={{ background: t.dangerAlpha, border: `1.5px solid rgba(224,90,90,0.2)`, borderRadius: 16, padding: "16px 18px" }}>
@@ -1984,7 +2059,8 @@ const CNotes = ({ client, notes }) => (
       </Card>
     ))}
   </div>
-);
+  );
+};
 
 // ─── AdminSettings — change password/username ─────────────────────────────────
 const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSuperAdmin }) => {
@@ -1998,15 +2074,21 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
   const save = async () => {
     if (!name.trim() || !email.trim()) { setErr("Nombre y usuario son obligatorios"); return; }
     setErr("");
+    if (password && password.length < 6) { setErr("La contraseña debe tener al menos 6 caracteres"); return; }
     const cleanEmail = email.trim();
     const dup = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
-    if (dup?.some(a => a.id !== currentUser.id)) { setErr("Ese correo ya tiene un usuario"); return; }
+    if (!dup) { setErr(sbErr("No se pudo comprobar el usuario")); return; }
+    if (dup.some(a => a.id !== currentUser.id)) { setErr("Ese correo ya tiene un usuario"); return; }
+    const dupClient = await sb.select("clients", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (!dupClient) { setErr(sbErr("No se pudo comprobar el usuario")); return; }
+    if (dupClient.length) { setErr("Ese correo ya tiene un usuario"); return; }
     const updated = { ...currentUser, name: name.trim(), email: cleanEmail, password: password || currentUser.password };
     const res = await sb.upsert("admins", { id: currentUser.id, name: name.trim(), email: cleanEmail, password: password || currentUser.password, role: currentUser.role });
     if (!res) { setErr(sbErr("No se pudo guardar")); return; }
     // Update local state
     setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? updated : u) }));
     setCurrentUser(updated);
+    updateRemembered(cleanEmail, updated.password);
     setSaved(true); setTimeout(() => setSaved(false), 2000);
     if (password) setPassword("");
   };
@@ -2160,7 +2242,7 @@ const AdminBaseDiets = ({ onBack }) => {
           </button>
 
           <div style={{ fontSize: 11, color: t.textDim, marginTop: 14, lineHeight: 1.6, padding: "12px 14px", background: t.bgElevated, borderRadius: 10 }}>
-            💡 Al editar una dieta base, cuando el admin pulse "Generar dieta base" en el perfil de un cliente se aplicará la versión guardada aquí. Si no se edita ninguna, se usa la plantilla por defecto del código.
+            💡 Al editar una dieta base, cuando el admin pulse "Generar dieta base" en el perfil de una clienta se aplicará la versión guardada aquí. Si no se edita ninguna, se usa la plantilla por defecto del código.
           </div>
         </>
       )}
@@ -2261,11 +2343,13 @@ const BaseDietEditor = ({ baseDietId, initialMeals, baseDietName, allFoods, curr
         return true;
       }),
     }));
-    await sb.upsert("base_diets", {
+    const res = await sb.upsert("base_diets", {
       id: baseDietId, name: baseDietName, gender: baseDietId.startsWith("female") ? "female" : "male",
       meals: cleanedMeals, updated_by: currentUser.id, updated_at: new Date().toISOString(),
     });
-    setSaved(true); setSaving(false);
+    setSaving(false);
+    if (!res) { alert(sbErr("No se pudo guardar la plantilla")); return; }
+    setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
 
@@ -2380,7 +2464,7 @@ const BaseDietEditor = ({ baseDietId, initialMeals, baseDietName, allFoods, curr
                 <div style={{ color: isOpen ? t.accent : t.textDim, transform: isOpen ? "rotate(180deg)" : "none" }}><Icon n="down" s={15}/></div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: t.text }}>{meal.title}</div>
               </button>
-              <button onClick={() => rmMeal(meal.id)} style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, padding: "0 10px", height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center" }}><Icon n="trash" s={13}/></button>
+              <button onClick={() => rmMeal(meal.id)} aria-label="Eliminar comida" style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, padding: "0 10px", minWidth: 40, height: 40, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center" }}><Icon n="trash" s={13}/></button>
             </div>
 
             {isOpen && (
@@ -2388,15 +2472,15 @@ const BaseDietEditor = ({ baseDietId, initialMeals, baseDietName, allFoods, curr
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
                   <div>
                     <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>TÍTULO</div>
-                    <input value={meal.title} onChange={e => updMeal(meal.id, "title", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
+                    <input aria-label="Título de la comida" value={meal.title ?? ""} onChange={e => updMeal(meal.id, "title", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
                   </div>
                   <div>
                     <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>SUBTÍTULO</div>
-                    <input value={meal.subtitle || ""} onChange={e => updMeal(meal.id, "subtitle", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
+                    <input aria-label="Subtítulo de la comida" value={meal.subtitle || ""} onChange={e => updMeal(meal.id, "subtitle", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
                   </div>
                   <div>
                     <div style={{ color: t.textSub, fontSize: 10, fontWeight: 700, marginBottom: 4 }}>HORA</div>
-                    <input value={meal.time || ""} onChange={e => updMeal(meal.id, "time", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
+                    <input aria-label="Hora de la comida" value={meal.time || ""} onChange={e => updMeal(meal.id, "time", e.target.value)} style={{ ...si, width: "100%", boxSizing: "border-box" }}/>
                   </div>
                 </div>
 
@@ -2426,7 +2510,7 @@ const BaseDietEditor = ({ baseDietId, initialMeals, baseDietName, allFoods, curr
                               <div style={{ fontSize: 13, color: t.text, fontWeight: 700 }}>Opción {letters[idx]}: {item.name}</div>
                               {item.macros && <div style={{ fontSize: 10, color: t.textDim, marginTop: 2 }}>{item.macros.kcal} kcal · {item.macros.prot}P · {item.macros.carb}C · {item.macros.fat}G</div>}
                             </div>
-                            <button onClick={() => rmItem(meal.id, sec.id, item.id)} style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 28, height: 28, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon n="x" s={13}/></button>
+                            <button onClick={() => rmItem(meal.id, sec.id, item.id)} aria-label="Eliminar opción" style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}><Icon n="x" s={13}/></button>
                           </div>
                           <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 16px", textAlign: "center", marginBottom: 8 }}>
                             <div style={{ fontSize: 20, fontWeight: 900, color: cfg.color }}>{item.grams || 100}<span style={{ fontSize: 12, color: t.textSub, marginLeft: 3 }}>g</span></div>
@@ -2504,40 +2588,42 @@ const AdminErrors = ({ onBack }) => {
 
   const markResolved = async (id) => {
     try {
-      await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?id=eq.${id}`, {
+      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?id=eq.${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { ...SB_H, "Prefer": "return=minimal" },
         body: JSON.stringify({ resolved: true }),
       });
+      if (!r.ok) { sb._fail("error_logs", r.status, await r.text()); return alert(sbErr("No se pudo marcar como resuelto")); }
       setErrors(p => p.map(e => e.id === id ? { ...e, resolved: true } : e));
       if (!showAll) setErrors(p => p.filter(e => e.id !== id));
-    } catch {}
+    } catch { alert("No se pudo marcar como resuelto"); }
   };
 
   const deleteError = async (id) => {
     if (!confirm("¿Eliminar este error del log?")) return;
-    try {
-      await sb.remove("error_logs", "id", id);
-      setErrors(p => p.filter(e => e.id !== id));
-    } catch {}
+    const ok = await sb.remove("error_logs", "id", id);
+    if (!ok) return alert(sbErr("No se pudo eliminar el error"));
+    setErrors(p => p.filter(e => e.id !== id));
   };
 
   const clearAllResolved = async () => {
     if (!confirm("¿Eliminar TODOS los errores resueltos? Esto no se puede deshacer.")) return;
     try {
-      await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?resolved=eq.true`, {
+      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?resolved=eq.true`, {
         method: "DELETE",
         headers: SB_H,
       });
+      if (!r.ok) { sb._fail("error_logs", r.status, await r.text()); return alert(sbErr("No se pudieron eliminar los errores")); }
       await load();
-    } catch {}
+    } catch { alert("No se pudieron eliminar los errores"); }
   };
 
   const fmtDate = d => {
     const dt = new Date(d);
+    if (isNaN(dt.getTime())) return "—";
     const now = new Date();
     const diff = (now - dt) / 1000;
-    if (diff < 60) return "hace segundos";
+    if (diff < 60) return diff < 0 ? dt.toLocaleString("es-ES", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" }) : "hace segundos";
     if (diff < 3600) return `hace ${Math.floor(diff/60)}m`;
     if (diff < 86400) return `hace ${Math.floor(diff/3600)}h`;
     return dt.toLocaleString("es-ES", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" });
@@ -2647,6 +2733,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
   const [payments, setPayments] = useState([]);
   const [chartData, setChartData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const monthNames = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
   const monthAbbr = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
@@ -2665,15 +2752,18 @@ const AdminPaymentSummary = ({ onBack, db }) => {
       }
       const rows = await sb.select("payment_history",
         `?payment_date=gte.${from}&payment_date=lte.${to}&order=payment_date.desc`);
-      setPayments(rows || []);
+      if (!rows) { setLoadError(true); setPayments([]); setChartData([]); setLoading(false); return; }
+      setLoadError(false);
+      setPayments(rows);
 
       // Build chart data
       if (annualMode) {
         // 12 months
         const totals = Array(12).fill(0);
         (rows || []).forEach(p => {
+          if (!isValidDateStr(p.payment_date)) return;
           const m = new Date(p.payment_date + "T00:00:00").getMonth();
-          totals[m] += parseFloat(p.amount) || 0;
+          totals[m] += parseNum(p.amount) || 0;
         });
         setChartData(totals.map((v, i) => ({ label: monthAbbr[i], value: v })));
       } else {
@@ -2681,8 +2771,9 @@ const AdminPaymentSummary = ({ onBack, db }) => {
         const lastDay = new Date(year, month + 1, 0).getDate();
         const totals = Array(lastDay).fill(0);
         (rows || []).forEach(p => {
+          if (!isValidDateStr(p.payment_date)) return;
           const d = new Date(p.payment_date + "T00:00:00").getDate();
-          totals[d - 1] += parseFloat(p.amount) || 0;
+          if (totals[d - 1] !== undefined) totals[d - 1] += parseNum(p.amount) || 0;
         });
         setChartData(totals.map((v, i) => ({ label: String(i + 1), value: v })));
       }
@@ -2709,7 +2800,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
   const methodTotals = {}; // label -> total
 
   payments.forEach(p => {
-    const amount = parseFloat(p.amount) || 0;
+    const amount = parseNum(p.amount) || 0;
     const split = computePaymentSplit(amount, p.is_first_payment, p.captador_id, p.entrenador_id);
     totalIncome += amount;
     totalApp += split.app;
@@ -2740,11 +2831,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
   totalCompany = round(totalCompany);
   totalAdminPool = round(totalAdminPool);
 
-  const fmtDate = ds => {
-    if (!ds) return "—";
-    const d = new Date(ds + "T00:00:00");
-    return `${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
-  };
+  const fmtDate = fmtDateShort;
 
   const navigate = dir => {
     if (annualMode) {
@@ -2782,7 +2869,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
       <Card accent style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <button onClick={() => navigate(-1)}
-            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 36, height: 36, cursor: "pointer", color: t.text, fontSize: 18, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center" }}>‹</button>
+            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center" }}>‹</button>
           <div style={{ textAlign: "center", flex: 1 }}>
             <div style={{ fontSize: 16, fontWeight: 900, color: t.text }}>
               {annualMode ? year : `${monthNames[month]} ${year}`}
@@ -2790,7 +2877,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
             <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>{payments.length} pago{payments.length === 1 ? "" : "s"}</div>
           </div>
           <button onClick={() => navigate(1)}
-            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 36, height: 36, cursor: "pointer", color: t.text, fontSize: 18, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center" }}>›</button>
+            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontFamily: "inherit", display: "flex", alignItems: "center", justifyContent: "center" }}>›</button>
         </div>
       </Card>
 
@@ -2810,7 +2897,12 @@ const AdminPaymentSummary = ({ onBack, db }) => {
 
       {loading && <div style={{ textAlign: "center", color: t.textSub, padding: 30 }}>Cargando...</div>}
 
-      {!loading && payments.length === 0 && (
+      {!loading && loadError && (
+        <div style={{ textAlign: "center", color: t.danger, padding: 30, fontSize: 14, fontWeight: 700 }}>
+          No se pudieron cargar los pagos. <button onClick={load} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Reintentar</button>
+        </div>
+      )}
+      {!loading && !loadError && payments.length === 0 && (
         <Empty icon="check" text="No hay pagos en este periodo"/>
       )}
 
@@ -2819,7 +2911,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
           {/* Total */}
           <Card style={{ marginBottom: 14, background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)" }}>
             <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>💰 INGRESOS TOTALES</div>
-            <div style={{ fontSize: 36, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{round(totalIncome)} <span style={{ fontSize: 18, color: t.textSub, fontWeight: 700 }}>tk</span></div>
+            <div style={{ fontSize: 36, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{round(totalIncome)} <span style={{ fontSize: 18, color: t.textSub, fontWeight: 700 }}>€</span></div>
             <div style={{ fontSize: 12, color: t.textSub, marginTop: 6 }}>
               {firstSales} alta{firstSales !== 1 ? "s" : ""} · {renewals} renovación{renewals !== 1 ? "es" : ""}
             </div>
@@ -2831,15 +2923,15 @@ const AdminPaymentSummary = ({ onBack, db }) => {
             <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: t.textSub }}>Desarrollo app</span>
-                <strong style={{ color: t.text }}>{totalApp} tk</strong>
+                <strong style={{ color: t.text }}>{totalApp} €</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: t.textSub }}>Glute Factoryy</span>
-                <strong style={{ color: t.text }}>{totalCompany} tk</strong>
+                <strong style={{ color: t.text }}>{totalCompany} €</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", borderTop: `1px solid ${t.border}`, paddingTop: 8, marginTop: 4 }}>
                 <span style={{ color: t.text, fontWeight: 700 }}>Pool admins</span>
-                <strong style={{ color: t.accent }}>{totalAdminPool} tk</strong>
+                <strong style={{ color: t.accent }}>{totalAdminPool} €</strong>
               </div>
             </div>
           </Card>
@@ -2855,11 +2947,11 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                   <div key={id}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
                       <strong style={{ color: t.text, fontSize: 14 }}>{adminMap[id] || "Admin desconocido"}</strong>
-                      <strong style={{ color: t.accent, fontSize: 16 }}>{round(t2.total)} tk</strong>
+                      <strong style={{ color: t.accent, fontSize: 16 }}>{round(t2.total)} €</strong>
                     </div>
                     <div style={{ fontSize: 10, color: t.textDim, marginTop: 3, display: "flex", gap: 10 }}>
-                      <span>👋 Captador: {round(t2.captador)} tk</span>
-                      <span>👨‍🏫 Entrenador: {round(t2.entrenador)} tk</span>
+                      <span>👋 Captador: {round(t2.captador)} €</span>
+                      <span>👨‍🏫 Entrenador: {round(t2.entrenador)} €</span>
                     </div>
                   </div>
                 ))}
@@ -2875,7 +2967,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                 {Object.entries(recipientTotals).sort((a,b) => b[1] - a[1]).map(([label, val]) => (
                   <div key={label} style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ color: t.textSub, fontSize: 13 }}>{label}</span>
-                    <strong style={{ color: t.text, fontSize: 14 }}>{round(val)} tk</strong>
+                    <strong style={{ color: t.text, fontSize: 14 }}>{round(val)} €</strong>
                   </div>
                 ))}
               </div>
@@ -2890,7 +2982,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                 {Object.entries(methodTotals).sort((a,b) => b[1] - a[1]).map(([label, val]) => (
                   <div key={label} style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ color: t.textSub, fontSize: 13 }}>{label}</span>
-                    <strong style={{ color: t.text, fontSize: 14 }}>{round(val)} tk</strong>
+                    <strong style={{ color: t.text, fontSize: 14 }}>{round(val)} €</strong>
                   </div>
                 ))}
               </div>
@@ -2904,7 +2996,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>
-                    {clientMap[p.client_id] || "Cliente eliminado"}
+                    {clientMap[p.client_id] || "Clienta eliminada"}
                     {p.is_first_payment && <span style={{ marginLeft: 6, fontSize: 9, color: t.accent, background: t.accentAlpha, padding: "1px 5px", borderRadius: 4, fontWeight: 700 }}>1ª</span>}
                   </div>
                   <div style={{ fontSize: 10, color: t.textSub, marginTop: 2 }}>
@@ -2913,7 +3005,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                     {p.payment_method && ` · 💳 ${p.payment_method}`}
                   </div>
                 </div>
-                <div style={{ fontSize: 14, fontWeight: 900, color: t.accent, marginLeft: 8 }}>{round(p.amount)} tk</div>
+                <div style={{ fontSize: 14, fontWeight: 900, color: t.accent, marginLeft: 8 }}>{round(parseNum(p.amount) || 0)} €</div>
               </div>
             </Card>
           ))}
@@ -2974,7 +3066,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                 </div>
                 <div style={{ background: t.bgElevated, borderRadius: 8, padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ fontSize: 12, color: t.textSub, fontWeight: 600 }}>Total {annualMode ? "del año" : "del mes"}</span>
-                  <strong style={{ fontSize: 18, color: t.accent }}>{Math.round(totalChart * 100) / 100} tk</strong>
+                  <strong style={{ fontSize: 18, color: t.accent }}>{Math.round(totalChart * 100) / 100} €</strong>
                 </div>
                 {(() => {
                   const sortedTop = [...chartData].map((d, i) => ({ ...d, idx: i })).sort((a, b) => b.value - a.value).slice(0, 3).filter(d => d.value > 0);
@@ -2987,7 +3079,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                           <span style={{ color: t.textSub }}>
                             {i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉"} {annualMode ? monthNames[d.idx] : `Día ${d.label}`}
                           </span>
-                          <strong style={{ color: t.text }}>{Math.round(d.value * 100) / 100} tk</strong>
+                          <strong style={{ color: t.text }}>{Math.round(d.value * 100) / 100} €</strong>
                         </div>
                       ))}
                     </div>
@@ -3004,7 +3096,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
         <>
           <Card style={{ marginBottom: 12, background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)" }}>
             <div style={{ fontSize: 10, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 6 }}>💰 TOTAL FACTURADO</div>
-            <div style={{ fontSize: 30, fontWeight: 900, color: t.text }}>{round(totalIncome)} <span style={{ fontSize: 16, color: t.textSub, fontWeight: 700 }}>tk</span></div>
+            <div style={{ fontSize: 30, fontWeight: 900, color: t.text }}>{round(totalIncome)} <span style={{ fontSize: 16, color: t.textSub, fontWeight: 700 }}>€</span></div>
             <div style={{ fontSize: 11, color: t.textSub, marginTop: 4 }}>{annualMode ? `Año ${year}` : `${monthNames[month]} ${year}`}</div>
           </Card>
 
@@ -3015,7 +3107,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                 <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>📱 Desarrollo de la app</div>
                 <div style={{ fontSize: 10, color: t.textSub, marginTop: 2 }}>5% del total facturado</div>
               </div>
-              <strong style={{ fontSize: 18, color: "#f0a030" }}>{totalApp} tk</strong>
+              <strong style={{ fontSize: 18, color: "#f0a030" }}>{totalApp} €</strong>
             </div>
           </Card>
           <Card style={{ marginBottom: 16, borderLeft: "3px solid #5fb98e" }}>
@@ -3024,7 +3116,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                 <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>🏋️ Glute Factoryy</div>
                 <div style={{ fontSize: 10, color: t.textSub, marginTop: 2 }}>50% del 95% restante</div>
               </div>
-              <strong style={{ fontSize: 18, color: "#5fb98e" }}>{totalCompany} tk</strong>
+              <strong style={{ fontSize: 18, color: "#5fb98e" }}>{totalCompany} €</strong>
             </div>
           </Card>
 
@@ -3040,7 +3132,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                   <strong style={{ color: t.text, fontSize: 14 }}>
                     {idx === 0 ? "🏆 " : ""}{adminMap[id] || "Admin desconocido"}
                   </strong>
-                  <strong style={{ color: t.accent, fontSize: 18 }}>{round(t2.total)} tk</strong>
+                  <strong style={{ color: t.accent, fontSize: 18 }}>{round(t2.total)} €</strong>
                 </div>
                 <div style={{ display: "flex", gap: 10, fontSize: 11, color: t.textSub }}>
                   <span>👋 Captador: <strong style={{ color: t.text }}>{round(t2.captador)}</strong></span>
@@ -3053,7 +3145,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
           <Card style={{ marginTop: 14, background: t.bgElevated }}>
             <div style={{ fontSize: 10, color: t.textDim, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 6 }}>VERIFICACIÓN</div>
             <div style={{ fontSize: 12, color: t.textSub, lineHeight: 1.7 }}>
-              {totalApp} (app) + {totalCompany} (empresa) + {round(Object.values(adminTotals).reduce((s, a) => s + a.total, 0))} (admins) = <strong style={{ color: t.accent }}>{round(totalApp + totalCompany + Object.values(adminTotals).reduce((s, a) => s + a.total, 0))} tk</strong>
+              {totalApp} (app) + {totalCompany} (empresa) + {round(Object.values(adminTotals).reduce((s, a) => s + a.total, 0))} (admins) = <strong style={{ color: t.accent }}>{round(totalApp + totalCompany + Object.values(adminTotals).reduce((s, a) => s + a.total, 0))} €</strong>
             </div>
             <div style={{ fontSize: 10, color: t.textDim, marginTop: 4 }}>
               {Math.abs(totalIncome - (totalApp + totalCompany + Object.values(adminTotals).reduce((s, a) => s + a.total, 0))) < 0.5 ? "✓ Cuadra con el total facturado" : "⚠️ Algunos pagos no tienen captador/entrenador asignado"}
@@ -3072,13 +3164,16 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   const [editing, setEditing] = useState(null); // { client, sub }
+  const [loadError, setLoadError] = useState(false);
 
   const load = async () => {
     setLoading(true);
     try {
       const rows = await sb.select("client_subscriptions", "?order=next_renewal_date");
-      setSubs(rows || []);
-      if (setCtxSubs) setCtxSubs(rows || []);
+      if (!rows) { setLoadError(true); setLoading(false); return; }
+      setLoadError(false);
+      setSubs(rows);
+      if (setCtxSubs) setCtxSubs(rows);
     } catch {}
     setLoading(false);
   };
@@ -3108,11 +3203,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
     none:    items.filter(it => it.status.status === "none").length,
   };
 
-  const fmtDate = ds => {
-    if (!ds) return "—";
-    const d = new Date(ds + "T00:00:00");
-    return `${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
-  };
+  const fmtDate = fmtDateShort;
 
   if (editing) {
     return (
@@ -3168,11 +3259,16 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
       {filter !== "all" && (
         <button onClick={() => setFilter("all")}
           style={{ width: "100%", background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px", cursor: "pointer", color: t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit", marginBottom: 12 }}>
-          Ver todos ({items.length})
+          Ver todas ({items.length})
         </button>
       )}
 
       {loading && <div style={{ textAlign: "center", color: t.textSub, padding: 30 }}>Cargando...</div>}
+      {!loading && loadError && (
+        <div style={{ textAlign: "center", color: t.danger, padding: 24, fontSize: 14, fontWeight: 700 }}>
+          No se pudieron cargar las cuotas (no significa que no haya planes). <button onClick={load} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Reintentar</button>
+        </div>
+      )}
 
       {/* List */}
       {!loading && filtered.map(({ client, sub, status }) => (
@@ -3186,9 +3282,9 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
               {sub ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: t.accent, background: t.accentAlpha, padding: "2px 7px", borderRadius: 5 }}>
-                    {PLAN_LABELS[sub.plan_type]}
+                    {PLAN_LABELS[sub.plan_type] || sub.plan_type || "Plan"}
                   </span>
-                  {sub.price && <span style={{ fontSize: 11, color: t.textSub }}>{sub.price} €</span>}
+                  {sub.price != null && sub.price !== "" && <span style={{ fontSize: 11, color: t.textSub }}>{sub.price} €</span>}
                   <span style={{ fontSize: 11, fontWeight: 700, color: status.color }}>{status.label}</span>
                 </div>
               ) : (
@@ -3209,7 +3305,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
       ))}
 
       {!loading && filtered.length === 0 && (
-        <Empty icon="check" text={filter === "all" ? "No hay clientes" : "Ningún cliente en este filtro"}/>
+        <Empty icon="check" text={filter === "all" ? "No hay clientas" : "Ninguna clienta en este filtro"}/>
       )}
     </div>
   );
@@ -3235,46 +3331,39 @@ const AdminPaymentSettings = ({ onBack }) => {
 
   const addItem = async () => {
     if (!newLabel.trim()) return;
+    const label = newLabel.trim().toUpperCase();
+    if (items.some(i => i.type === showAdd && String(i.label || "").toUpperCase() === label)) return alert("Esa opción ya existe");
     const sameType = items.filter(i => i.type === showAdd);
     const id = (showAdd === "recipient" ? "rec-" : "met-") + Date.now() + Math.random().toString(36).slice(2, 4);
-    try {
-      await sb.insert("payment_settings", {
-        id,
-        type: showAdd,
-        label: newLabel.trim().toUpperCase(),
-        display_order: sameType.length + 1,
-        active: true,
-      });
-      setNewLabel("");
-      setShowAdd(null);
-      await load();
-    } catch (e) {
-      alert("Error al añadir: " + (e?.message || ""));
-    }
+    const res = await sb.insert("payment_settings", {
+      id, type: showAdd, label,
+      display_order: sameType.length + 1, active: true,
+    });
+    if (!res) return alert(sbErr("No se pudo añadir"));
+    setNewLabel("");
+    setShowAdd(null);
+    await load();
   };
 
   const toggleActive = async (item) => {
-    try {
-      await sb.upsert("payment_settings", { ...item, active: !item.active });
-      await load();
-    } catch {}
+    const res = await sb.patch("payment_settings", `id=eq.${encodeURIComponent(item.id)}`, { active: !item.active });
+    if (!res) return alert(sbErr("No se pudo guardar el cambio"));
+    await load();
   };
 
   const renameItem = async (item) => {
     const newName = prompt("Nuevo nombre:", item.label);
     if (!newName || !newName.trim() || newName === item.label) return;
-    try {
-      await sb.upsert("payment_settings", { ...item, label: newName.trim().toUpperCase() });
-      await load();
-    } catch {}
+    const res = await sb.patch("payment_settings", `id=eq.${encodeURIComponent(item.id)}`, { label: newName.trim().toUpperCase() });
+    if (!res) return alert(sbErr("No se pudo renombrar"));
+    await load();
   };
 
   const deleteItem = async (item) => {
     if (!confirm(`¿Eliminar "${item.label}"? Los pagos antiguos que lo usen mantendrán el nombre, pero ya no aparecerá como opción.`)) return;
-    try {
-      await sb.remove("payment_settings", "id", item.id);
-      await load();
-    } catch {}
+    const ok = await sb.remove("payment_settings", "id", item.id);
+    if (!ok) return alert(sbErr("No se pudo eliminar"));
+    await load();
   };
 
   const recipients = items.filter(i => i.type === "recipient");
@@ -3298,12 +3387,12 @@ const AdminPaymentSettings = ({ onBack }) => {
               style={{ background: item.active ? t.bgElevated : t.accentAlpha, border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 10px", cursor: "pointer", color: item.active ? t.textSub : t.accent, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
               {item.active ? "Desactivar" : "Activar"}
             </button>
-            <button onClick={() => renameItem(item)}
-              style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 32, height: 32, cursor: "pointer", color: t.textSub, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <button onClick={() => renameItem(item)} aria-label={`Renombrar ${item.label}`}
+              style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.textSub, display: "flex", alignItems: "center", justifyContent: "center" }}>
               ✏️
             </button>
-            <button onClick={() => deleteItem(item)}
-              style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <button onClick={() => deleteItem(item)} aria-label={`Eliminar ${item.label}`}
+              style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Icon n="trash" s={12}/>
             </button>
           </div>
@@ -3312,7 +3401,7 @@ const AdminPaymentSettings = ({ onBack }) => {
       {showAdd === type ? (
         <Card accent style={{ marginBottom: 6 }}>
           <div style={{ display: "flex", gap: 6 }}>
-            <input value={newLabel} onChange={e => setNewLabel(e.target.value)} placeholder={type === "recipient" ? "Nombre (ej: ESPAIUP)" : "Método (ej: BIZUM)"}
+            <input value={newLabel} onChange={e => setNewLabel(e.target.value)} aria-label="Nombre de la nueva opción" placeholder={type === "recipient" ? "Nombre (ej: ESPAIUP)" : "Método (ej: BIZUM)"}
               autoFocus
               onKeyDown={e => e.key === "Enter" && addItem()}
               style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", color: t.text, fontSize: 13, fontFamily: "inherit", outline: "none", textTransform: "uppercase" }}/>
@@ -3366,7 +3455,7 @@ const AdminPaymentSettings = ({ onBack }) => {
 // ─── PaymentEditor — assign / manage a client subscription ───────────────────
 const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpdated }) => {
   const { admins, loadAdmins, setDb, setSubscriptions } = useApp();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localToday();
   // Local state for editable assignments — persisted on change
   const [assign, setAssign] = useState({
     service_type: client.service_type || "full",
@@ -3396,6 +3485,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     payment_method: "",
   });
   const [history, setHistory] = useState([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [recipients, setRecipients] = useState([]);
   const [methods, setMethods] = useState([]);
@@ -3403,8 +3493,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   useEffect(() => {
     (async () => {
       try {
-        const rows = await sb.select("payment_history", `?client_id=eq.${client.id}&order=payment_date.desc`);
-        setHistory(rows || []);
+        const rows = await sb.select("payment_history", `?client_id=eq.${encodeURIComponent(client.id)}&order=payment_date.desc`);
+        if (rows) { setHistory(rows); setHistoryLoaded(true); }
       } catch {}
       try {
         const settings = await sb.select("payment_settings", "?active=eq.true&order=display_order");
@@ -3419,16 +3509,32 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
   const next_renewal = form.next_renewal_date || calcNextRenewal(form.last_payment_date || form.start_date, form.plan_type);
 
-  const adminName = id => (admins.find(a => a.id === id)?.name) || "—";
+  const adminName = id => ((admins || []).find(a => a.id === id)?.name) || "—";
 
   // Save / update subscription (no payment register)
+  const validateForm = ({ needAmount = false } = {}) => {
+    const price = parseNum(form.price);
+    if (!isFinite(price) || price < 0) return "Pon una cuota válida (0 o más)";
+    if (needAmount) {
+      const amount = parseNum(form.amount);
+      if (!isFinite(amount) || amount <= 0) return "Pon un importe de pago mayor que 0";
+      if (!isValidDateStr(form.last_payment_date)) return "Pon la fecha del pago";
+    }
+    if (form.start_date && !isValidDateStr(form.start_date)) return "La fecha de inicio no es válida";
+    if (form.next_renewal_date && !isValidDateStr(form.next_renewal_date)) return "La fecha de renovación no es válida";
+    if (!next_renewal) return "Falta una fecha válida para calcular la renovación";
+    return null;
+  };
+
   const saveSubscription = async () => {
+    const vErr = validateForm();
+    if (vErr) return alert(vErr);
     setSaving(true);
     try {
       const sub = {
         client_id: client.id,
         plan_type: form.plan_type,
-        price: parseFloat(form.price) || 0,
+        price: parseNum(form.price) || 0,
         start_date: form.start_date || null,
         next_renewal_date: next_renewal || null,
         last_payment_date: form.last_payment_date || null,
@@ -3447,6 +3553,9 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
   // Register a new payment (creates payment_history + advances next_renewal)
   const registerPayment = async () => {
+    if (!historyLoaded) return alert("Aún no se ha cargado el historial de pagos. Espera o vuelve a entrar para no duplicar el primer pago.");
+    const vErr = validateForm({ needAmount: true });
+    if (vErr) return alert(vErr);
     setSaving(true);
     try {
       const isFirst = history.length === 0;
@@ -3456,7 +3565,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       const periodEnd = calcNextRenewal(periodStart, form.plan_type);
 
       // Compute split with current global config to get percentages
-      const payAmount = parseFloat(form.amount) || parseFloat(form.price) || 0;
+      const payAmount = parseNum(form.amount);
       const split = computePaymentSplit(payAmount, isFirst, assign.captador_id, assign.entrenador_id);
 
       // Insert payment history with split percentages persisted (immutable history)
@@ -3484,7 +3593,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       const subRes = await sb.upsert("client_subscriptions", {
         client_id: client.id,
         plan_type: form.plan_type,
-        price: parseFloat(form.price) || 0,
+        price: parseNum(form.price) || 0,
         start_date: existingSub?.start_date || form.start_date,
         next_renewal_date: periodEnd,
         last_payment_date: form.last_payment_date,
@@ -3492,7 +3601,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         updated_at: new Date().toISOString(),
       });
       if (!subRes) { alert(sbErr("Pago registrado, pero no se pudo actualizar la renovación")); setSaving(false); return; }
-      setSubscriptions(p => [...p.filter(x => x.client_id !== client.id), subRes[0] || { client_id: client.id, plan_type: form.plan_type, price: parseFloat(form.price) || 0, next_renewal_date: periodEnd, last_payment_date: form.last_payment_date, start_date: existingSub?.start_date || form.start_date, active: true }]);
+      setSubscriptions(p => [...p.filter(x => x.client_id !== client.id), subRes[0] || { client_id: client.id, plan_type: form.plan_type, price: parseNum(form.price) || 0, next_renewal_date: periodEnd, last_payment_date: form.last_payment_date, start_date: existingSub?.start_date || form.start_date, active: true }]);
       onClose();
     } catch (e) {
       alert("Error al registrar el pago: " + (e?.message || ""));
@@ -3521,16 +3630,12 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     }
   };
 
-  const fmtDate = ds => {
-    if (!ds) return "—";
-    const d = new Date(ds + "T00:00:00");
-    return `${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
-  };
-
+  const fmtDate = fmtDateShort;
 
   // Save assignments to clients table + sync local db so other views update too.
   // Called automatically when modality / captador / entrenador change.
   const saveAssign = async (next) => {
+    const prev = assign;
     setAssign(next);
     setSavingAssign(true);
     try {
@@ -3544,17 +3649,18 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
           entrenador_id: next.entrenador_id,
         } : c),
       }));
-      const res = await sb.upsert("clients", {
-        id: client.id,
-        user_id: client.userId || client.id,
-        name: client.name,
-        email: client.email || null,
+      const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, {
         service_type: next.service_type || "full",
         captador_id: next.captador_id || null,
         entrenador_id: next.entrenador_id || null,
       });
-      if (!res) alert(sbErr("No se pudo guardar la asignación"));
+      if (!res) {
+        setAssign(prev);
+        setDb(p => ({ ...p, clients: p.clients.map(c => c.id === client.id ? { ...c, service_type: prev.service_type, captador_id: prev.captador_id, entrenador_id: prev.entrenador_id } : c) }));
+        alert(sbErr("No se pudo guardar la asignación"));
+      }
     } catch (e) {
+      setAssign(prev);
       alert(sbErr("No se pudo guardar la asignación"));
     }
     setSavingAssign(false);
@@ -3595,7 +3701,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>👋 CAPTADOR</div>
-          <select value={assign.captador_id || ""} onChange={e => saveAssign({ ...assign, captador_id: e.target.value })}
+          <select aria-label="Captador" value={assign.captador_id || ""} onChange={e => saveAssign({ ...assign, captador_id: e.target.value })}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", appearance: "none" }}>
             <option value="">— Sin asignar —</option>
             {(admins || []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -3604,7 +3710,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
 
         <div>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>👨‍🏫 ENTRENADOR</div>
-          <select value={assign.entrenador_id || ""} onChange={e => saveAssign({ ...assign, entrenador_id: e.target.value })}
+          <select aria-label="Entrenador" value={assign.entrenador_id || ""} onChange={e => saveAssign({ ...assign, entrenador_id: e.target.value })}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", appearance: "none" }}>
             <option value="">— Sin asignar —</option>
             {(admins || []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -3632,28 +3738,28 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         {/* Price */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>CUOTA PERSONALIZADA (€)</div>
-          <input type="number" value={form.price} onChange={e => setField("price", e.target.value)}
+          <input type="number" inputMode="decimal" min="0" aria-label="Cuota personalizada en euros" value={form.price} onChange={e => setField("price", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
         </div>
 
         {/* Start date */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>FECHA DE INICIO DEL SERVICIO</div>
-          <input type="date" value={form.start_date} onChange={e => setField("start_date", e.target.value)}
+          <input type="date" aria-label="Fecha de inicio del servicio" value={form.start_date} onChange={e => setField("start_date", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
         </div>
 
         {/* Payment date */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>FECHA DEL PAGO</div>
-          <input type="date" value={form.last_payment_date} onChange={e => setField("last_payment_date", e.target.value)}
+          <input type="date" aria-label="Fecha del pago" value={form.last_payment_date} onChange={e => setField("last_payment_date", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
         </div>
 
         {/* Importe del pago a registrar */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>IMPORTE DEL PAGO (€)</div>
-          <input type="number" value={form.amount} onChange={e => setField("amount", e.target.value)}
+          <input type="number" inputMode="decimal" min="0" aria-label="Importe del pago en euros" value={form.amount} onChange={e => setField("amount", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
           <div style={{ fontSize: 11, color: t.textDim, marginTop: 4 }}>Por defecto, su cuota. Cámbialo si este pago es distinto.</div>
         </div>
@@ -3661,7 +3767,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         {/* Próxima renovación editable */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>PRÓXIMA RENOVACIÓN</div>
-          <input type="date" value={form.next_renewal_date || next_renewal} onChange={e => setField("next_renewal_date", e.target.value)}
+          <input type="date" aria-label="Próxima renovación" value={form.next_renewal_date || next_renewal} onChange={e => setField("next_renewal_date", e.target.value)}
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}/>
           <div style={{ fontSize: 11, color: t.textDim, marginTop: 4 }}>Al registrar un pago avanza según el plan (+{PLAN_MONTHS[form.plan_type] || 1} mes/es). Puedes ajustarla a mano y guardar sin registrar pago.</div>
         </div>
@@ -3748,8 +3854,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <div style={{ fontSize: 14, fontWeight: 900, color: t.accent }}>{p.amount} €</div>
-                  <button onClick={() => deletePayment(p)} title="Borrar pago"
-                    style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <button onClick={() => deletePayment(p)} title="Borrar pago" aria-label="Borrar pago"
+                    style={{ background: t.dangerAlpha, border: "none", borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
                     <Icon n="trash" s={13}/>
                   </button>
                 </div>
@@ -3783,8 +3889,7 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
 
   const updateStatus = async (id, status) => {
     try {
-      const res = await sb.upsert("access_requests", {
-        id,
+      const res = await sb.patch("access_requests", `id=eq.${encodeURIComponent(id)}`, {
         status,
         reviewed_by: currentUser?.id || null,
         reviewed_at: new Date().toISOString(),
@@ -3798,10 +3903,9 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
 
   const deleteRequest = async (id, name) => {
     if (!confirm(`¿Eliminar la solicitud de ${name} definitivamente?`)) return;
-    try {
-      await sb.remove("access_requests", "id", id);
-      await load();
-    } catch {}
+    const ok = await sb.remove("access_requests", "id", id);
+    if (!ok) return alert(sbErr("No se pudo eliminar la solicitud"));
+    await load();
   };
 
   const filtered = requests.filter(r => {
@@ -3816,8 +3920,8 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
   };
 
   const fmtDate = ds => {
-    if (!ds) return "—";
     const d = new Date(ds);
+    if (isNaN(d.getTime())) return "—";
     return `${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
   };
 
@@ -3877,14 +3981,14 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
 
           <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: r.message ? 10 : 0 }}>
             {r.instagram && (
-              <a href={`https://instagram.com/${r.instagram}`} target="_blank" rel="noreferrer"
+              <a href={`https://instagram.com/${encodeURIComponent(String(r.instagram).replace(/^@+/, "").replace(/[^A-Za-z0-9._]/g, ""))}`} target="_blank" rel="noreferrer"
                 onClick={e => e.stopPropagation()}
                 style={{ fontSize: 12, color: t.accent, textDecoration: "none", display: "flex", alignItems: "center", gap: 6 }}>
                 📸 @{r.instagram}
               </a>
             )}
             {r.phone && (
-              <a href={`tel:${r.phone}`}
+              <a href={`tel:${String(r.phone).replace(/[^+0-9]/g, "")}`}
                 onClick={e => e.stopPropagation()}
                 style={{ fontSize: 12, color: t.accent, textDecoration: "none", display: "flex", alignItems: "center", gap: 6 }}>
                 📞 {r.phone}
@@ -3903,7 +4007,7 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginTop: 4 }}>
               <button onClick={() => onCreateClient(r)}
                 style={{ background: t.accent, color: "white", border: "none", borderRadius: 8, padding: "8px", cursor: "pointer", fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
-                ✅ Crear cliente
+                ✅ Crear clienta
               </button>
               <button onClick={() => updateStatus(r.id, "rejected")}
                 style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px", cursor: "pointer", color: t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
@@ -3994,7 +4098,7 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
     if (!newName.trim()) return alert("Pon un nombre a la plantilla");
     try {
       const id = "rt-" + Date.now() + Math.random().toString(36).slice(2, 6);
-      await sb.insert("routine_templates", {
+      const insRes = await sb.insert("routine_templates", {
         id,
         name: newName.trim(),
         is_base: false,
@@ -4003,6 +4107,7 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
         created_by: currentUser?.id || null,
         created_by_name: currentUser?.name || null,
       });
+      if (!insRes) return alert(sbErr("No se pudo crear la plantilla"));
       setNewName(""); setNewGender("any"); setShowCreate(false);
       await load();
       // Open the editor right away
@@ -4019,26 +4124,21 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
       return;
     }
     if (!confirm(`¿Eliminar la plantilla "${tpl.name}"?`)) return;
-    try {
-      await sb.remove("routine_templates", "id", tpl.id);
-      await load();
-    } catch {}
+    const ok = await sb.remove("routine_templates", "id", tpl.id);
+    if (!ok) return alert(sbErr("No se pudo eliminar la plantilla"));
+    await load();
   };
 
   const renameTpl = async (tpl) => {
     const newName = prompt("Nuevo nombre:", tpl.name);
     if (!newName || !newName.trim() || newName === tpl.name) return;
     try {
-      await sb.upsert("routine_templates", {
-        id: tpl.id,
+      const res = await sb.patch("routine_templates", `id=eq.${encodeURIComponent(tpl.id)}`, {
         name: newName.trim(),
-        is_base: tpl.is_base,
-        gender: tpl.gender,
         routine_json: { ...(tpl.routine_json || {}), name: newName.trim() },
-        created_by: tpl.created_by,
-        created_by_name: tpl.created_by_name,
         updated_at: new Date().toISOString(),
       });
+      if (!res) return alert(sbErr("No se pudo renombrar la plantilla"));
       await load();
     } catch (e) {
       alert("Error al renombrar");
@@ -4058,7 +4158,7 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
           {editing.is_base ? (editing.gender === "female" ? "♀ Rutina base mujer" : "♂ Rutina base hombre") : `📋 ${editing.name}`}
         </div>
         <div style={{ fontSize: 12, color: t.textSub, marginBottom: 16 }}>
-          {editing.is_base ? "Plantilla por defecto que se carga al asignar a un cliente nuevo." : "Plantilla personalizada"}
+          {editing.is_base ? "Plantilla por defecto que se carga al asignar a una clienta nueva." : "Plantilla personalizada"}
         </div>
         <AEditRoutine
           client={fakeClient}
@@ -4201,7 +4301,7 @@ const AdminExercises = ({ onBack }) => {
     if (!form.name.trim()) { setErr("Nombre obligatorio"); return; }
     setSaving(true); setErr("");
     try {
-      await sb.insert("custom_exercises", {
+      const res = await sb.insert("custom_exercises", {
         name: form.name.trim(),
         emoji: form.emoji || "💪",
         muscle_group: form.muscle_group,
@@ -4211,6 +4311,7 @@ const AdminExercises = ({ onBack }) => {
         video_url: form.video_url || null,
         created_by: currentUser.id,
       });
+      if (!res) { setErr(sbErr("No se pudo guardar el ejercicio")); setSaving(false); return; }
       await loadCustomExercises();
       resetForm();
       setShowAdd(false);
@@ -4222,15 +4323,14 @@ const AdminExercises = ({ onBack }) => {
 
   const deleteEx = async (id, name) => {
     if (!confirm(`¿Eliminar "${name}"?`)) return;
-    try {
-      await sb.remove("custom_exercises", "id", id);
-      await loadCustomExercises();
-    } catch {}
+    const ok = await sb.remove("custom_exercises", "id", id);
+    if (!ok) return alert(sbErr("No se pudo eliminar el ejercicio"));
+    await loadCustomExercises();
   };
 
-  const filtered = customExercises.filter(e => {
+  const filtered = asArray(customExercises).filter(e => {
     if (muscleFilter !== "all" && e.muscle_group !== muscleFilter) return false;
-    if (search && !e.name.toLowerCase().includes(search.toLowerCase())) return false;
+    if (search && !String(e.name || "").toLowerCase().includes(search.toLowerCase())) return false;
     return true;
   });
 
@@ -4288,9 +4388,9 @@ const AdminExercises = ({ onBack }) => {
       )}
 
       {/* Search */}
-      {customExercises.length > 0 && (
+      {asArray(customExercises).length > 0 && (
         <>
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar ejercicio..."
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar ejercicio..." aria-label="Buscar ejercicio"
             style={{ width: "100%", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "11px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", marginBottom: 10 }}/>
           <div style={{ display: "flex", gap: 4, overflowX: "auto", paddingBottom: 8, marginBottom: 14, scrollbarWidth: "none" }}>
             <button onClick={() => setMuscleFilter("all")}
@@ -4308,7 +4408,7 @@ const AdminExercises = ({ onBack }) => {
       )}
 
       {/* List */}
-      {customExercises.length === 0 && !showAdd && (
+      {asArray(customExercises).length === 0 && !showAdd && (
         <Empty icon="dumbbell" text="Aún no has añadido ejercicios personalizados"/>
       )}
 
@@ -4358,18 +4458,20 @@ const AdminFoods = ({ onBack }) => {
   const saveFood = async () => {
     if (!form.name.trim()) { setErr("Nombre obligatorio"); return; }
     if (!form.kcal) { setErr("Calorías obligatorias"); return; }
+    if (["prot","carb","fat","kcal"].some(k => form[k] !== "" && (!isFinite(parseNum(form[k])) || parseNum(form[k]) < 0))) { setErr("Los valores nutricionales deben ser números de 0 en adelante"); return; }
     setSaving(true); setErr("");
     try {
-      await sb.insert("custom_foods", {
+      const res = await sb.insert("custom_foods", {
         name: form.name.trim(),
         emoji: form.emoji || "🍽️",
         cat: form.cat,
-        prot: +form.prot || 0,
-        carb: +form.carb || 0,
-        fat: +form.fat || 0,
-        kcal: +form.kcal || 0,
+        prot: parseNum(form.prot) || 0,
+        carb: parseNum(form.carb) || 0,
+        fat: parseNum(form.fat) || 0,
+        kcal: parseNum(form.kcal) || 0,
         created_by: currentUser.id,
       });
+      if (!res) { setErr(sbErr("No se pudo guardar el alimento")); setSaving(false); return; }
       await loadCustomFoods();
       resetForm();
       setShowAdd(false);
@@ -4381,17 +4483,16 @@ const AdminFoods = ({ onBack }) => {
 
   const deleteFood = async (id, name) => {
     if (!confirm(`¿Eliminar "${name}"?`)) return;
-    try {
-      await sb.remove("custom_foods", "id", id);
-      await loadCustomFoods();
-    } catch {}
+    const ok = await sb.remove("custom_foods", "id", id);
+    if (!ok) return alert(sbErr("No se pudo eliminar el alimento"));
+    await loadCustomFoods();
   };
 
   const catColor = cat => cat === "proteina" ? "#e05a5a" : cat === "carbohidrato" ? "#f0a030" : cat === "grasa" ? "#8ac942" : cat === "verdura" ? "#5fb98e" : cat === "fruta" ? "#e58cc4" : "#888";
   const catLabel = cat => cat === "proteina" ? "🥩 Proteína" : cat === "carbohidrato" ? "🍚 Hidrato" : cat === "grasa" ? "🥑 Grasa" : cat === "verdura" ? "🥗 Verdura" : cat === "fruta" ? "🍓 Fruta" : cat;
 
-  const filtered = customFoods.filter(f =>
-    !search || f.name.toLowerCase().includes(search.toLowerCase())
+  const filtered = asArray(customFoods).filter(f =>
+    !search || String(f.name || "").toLowerCase().includes(search.toLowerCase())
   );
 
   const fld = k => ({ value: form[k] || "", onChange: v => setForm(p => ({ ...p, [k]: v })) });
@@ -4449,13 +4550,13 @@ const AdminFoods = ({ onBack }) => {
       )}
 
       {/* Search */}
-      {customFoods.length > 0 && (
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar alimento..."
+      {asArray(customFoods).length > 0 && (
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar alimento..." aria-label="Buscar alimento"
           style={{ width: "100%", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "11px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", marginBottom: 14 }}/>
       )}
 
       {/* List */}
-      {customFoods.length === 0 && !showAdd && (
+      {asArray(customFoods).length === 0 && !showAdd && (
         <Empty icon="food" text="Aún no has añadido ningún alimento personalizado"/>
       )}
 
@@ -4509,12 +4610,17 @@ const AdminManagement = ({ onBack }) => {
 
   const create = async () => {
     if (!name.trim() || !email.trim() || !password) return alert("Todos los campos son obligatorios");
+    if (password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
     const cleanEmail = email.trim();
     if (admins.some(a => (a.email || "").toLowerCase() === cleanEmail.toLowerCase()))
       return alert("Ese correo ya tiene un usuario");
     setCreating(true);
     const existing = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
-    if (existing?.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
+    if (!existing) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
+    if (existing.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
+    const existingClient = await sb.select("clients", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (!existingClient) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
+    if (existingClient.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const id = "admin-" + Date.now();
     const newAdmin = { id, name: name.trim(), email: cleanEmail, password, role: "admin", created_by: currentUser.id };
     const res = await sb.upsert("admins", newAdmin);
@@ -4547,7 +4653,7 @@ const AdminManagement = ({ onBack }) => {
         <div style={{ marginBottom: 16 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>CONTRASEÑA</div>
           <div style={{ display: "flex", gap: 8 }}>
-            <input value={password} onChange={e => setPassword(e.target.value)}
+            <input aria-label="Contraseña del nuevo administrador" value={password} onChange={e => setPassword(e.target.value)}
               style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 15, fontFamily: "inherit", outline: "none" }}/>
             <button onClick={genPassword}
               style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "0 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
@@ -4565,7 +4671,7 @@ const AdminManagement = ({ onBack }) => {
       {loading ? <div style={{ color: t.textSub, fontSize: 14 }}>Cargando...</div> : admins.map(a => (
         <Card key={a.id} style={{ marginBottom: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <Av initials={(a.name || "?").split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase()} size={40}/>
+            <Av initials={initialsOf(a.name)} size={40}/>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 700, color: t.text }}>{a.name}</div>
               <div style={{ fontSize: 12, color: t.textSub }}>@{a.email}</div>
@@ -4581,11 +4687,11 @@ const AdminManagement = ({ onBack }) => {
                 <button onClick={async () => {
                   const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
                   const pwd = Array.from({length: 10}, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-                  const res = await sb.upsert("admins", { id: a.id, name: a.name, email: a.email, password: pwd, role: a.role, password_changed: false });
+                  const res = await sb.patch("admins", `id=eq.${encodeURIComponent(a.id)}`, { password: pwd, password_changed: false });
                   if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
                   setAdmins(p => p.map(x => x.id === a.id ? { ...x, password: pwd, password_changed: false } : x));
-                  navigator.clipboard?.writeText(pwd);
-                  alert(`Nueva contraseña: ${pwd}\n(Ya copiada al portapapeles)`);
+                  const copied = await copyText(pwd);
+                  alert(`Nueva contraseña: ${pwd}${copied ? "\n(Ya copiada al portapapeles)" : "\n(No se pudo copiar: apúntala ahora)"}`);
                 }}
                   style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.3)`, borderRadius: 8, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.accent, fontSize: 14 }}>
                   🔄
@@ -4618,11 +4724,12 @@ const AdminNotifications = ({ onBack, onSel, onGoToErrors }) => {
       if (rows) setNotifs(rows);
       // Mark all as read
       try {
-        await fetchWithTimeout(`${SB_URL}/rest/v1/admin_notifications?admin_id=eq.${currentUser.id}&read=eq.false`, {
+        const r = await fetchWithTimeout(`${SB_URL}/rest/v1/admin_notifications?admin_id=eq.${encodeURIComponent(currentUser.id)}&read=eq.false`, {
           method: "PATCH",
           headers: { ...SB_H, "Prefer": "return=minimal" },
           body: JSON.stringify({ read: true }),
         });
+        if (!r.ok) console.warn("No se pudieron marcar las notificaciones como leídas", r.status);
       } catch {}
       setLoading(false);
     };
@@ -4632,6 +4739,7 @@ const AdminNotifications = ({ onBack, onSel, onGoToErrors }) => {
   const fmtTime = ts => {
     try {
       const d = new Date(ts);
+      if (isNaN(d.getTime())) return "";
       const now = new Date();
       const diff = now - d;
       if (diff < 60000) return "Ahora mismo";
@@ -4666,6 +4774,8 @@ const AdminNotifications = ({ onBack, onSel, onGoToErrors }) => {
         const clickable = n.type === "error" || (n.link_type === "client" && n.link_id);
         return (
           <div key={n.id} onClick={() => handleClick(n)}
+            role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined}
+            onKeyDown={clickable ? e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleClick(n); } } : undefined}
             style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 14, padding: "14px 16px", marginBottom: 10, display: "flex", gap: 12, alignItems: "flex-start", cursor: clickable ? "pointer" : "default" }}>
             <div style={{ fontSize: 24, flexShrink: 0 }}>{iconFor(n.type)}</div>
             <div style={{ flex: 1 }}>
@@ -4699,7 +4809,7 @@ const AdminChat = () => {
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
 
   const send = async () => {
-    if (!text.trim()) return;
+    if (!text.trim() || sending || !currentUser) return;
     setSending(true);
     const msg = { admin_id: currentUser.id, admin_name: currentUser.name, message: text.trim() };
     const res = await sb.insert("admin_messages", msg);
@@ -4723,14 +4833,14 @@ const AdminChat = () => {
       {/* Messages */}
       <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16 }}>
         {loading && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 20, animation: "pulse 1.5s infinite" }}>Cargando mensajes...</div>}
-        {!loading && messages.length === 0 && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>Sé el primero en escribir 👋</div>}
+        {!loading && messages.length === 0 && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>Sé la primera persona en escribir 👋</div>}
         {messages.map(m => {
           const isMe = m.admin_id === currentUser.id;
           return (
             <div key={m.id} style={{ display: "flex", flexDirection: "column", alignItems: isMe ? "flex-end" : "flex-start" }}>
               {!isMe && <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, marginBottom: 3, marginLeft: 4 }}>{m.admin_name}</div>}
               <div style={{ maxWidth: "80%", background: isMe ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: isMe ? "none" : `1.5px solid ${t.border}`, borderRadius: isMe ? "16px 16px 4px 16px" : "16px 16px 16px 4px", padding: "10px 14px", boxShadow: isMe ? `0 4px 14px ${t.accentGlow}` : "0 2px 8px rgba(0,0,0,0.2)" }}>
-                <div style={{ fontSize: 14, color: isMe ? "white" : t.text, lineHeight: 1.5 }}>{m.message}</div>
+                <div style={{ fontSize: 14, color: isMe ? "white" : t.text, lineHeight: 1.5, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{m.message}</div>
               </div>
               <div style={{ fontSize: 10, color: t.textDim, marginTop: 3, marginLeft: 4, marginRight: 4 }}>{fmtTime(m.created_at)}</div>
             </div>
@@ -4741,14 +4851,14 @@ const AdminChat = () => {
 
       {/* Input */}
       <div style={{ display: "flex", gap: 10, paddingTop: 12, borderTop: `1px solid ${t.border}` }}>
-        <input value={text} onChange={e => setText(e.target.value)}
+        <input value={text} onChange={e => setText(e.target.value)} aria-label="Escribe un mensaje"
           onKeyDown={e => e.key === "Enter" && !e.shiftKey && send()}
           placeholder="Escribe un mensaje..."
-          style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none" }}
+          style={{ flex: 1, minWidth: 0, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none" }}
           onFocus={e => e.target.style.borderColor = t.accent}
           onBlur={e => e.target.style.borderColor = t.border}
         />
-        <button onClick={send} disabled={sending || !text.trim()}
+        <button onClick={send} disabled={sending || !text.trim()} aria-label="Enviar mensaje"
           style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border: "none", borderRadius: 12, width: 48, height: 48, display: "flex", alignItems: "center", justifyContent: "center", cursor: text.trim() ? "pointer" : "not-allowed", opacity: text.trim() ? 1 : 0.4, flexShrink: 0, fontSize: 20 }}>
           ➤
         </button>
@@ -4783,7 +4893,8 @@ const AdminChangelog = ({ onBack }) => {
     const now = new Date();
     const months = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
     const date = `${months[now.getMonth()]} ${now.getFullYear()}`;
-    await sb.insert("changelog", { version: newVersion, date, changes: newChanges.trim() });
+    const res = await sb.insert("changelog", { version: newVersion, date, changes: newChanges.trim() });
+    if (!res) { setSaving(false); return alert(sbErr("No se pudo publicar la actualización")); }
     // Notify all admins
     await notifyAllAdmins(currentUser.id, "changelog",
       `📋 Nueva actualización v${newVersion}`,
@@ -4862,6 +4973,7 @@ const AdminOnboarding = ({ onDone }) => {
     const res = await sb.upsert("admins", { id: currentUser.id, name: currentUser.name, email: currentUser.email, password: newPass, role: currentUser.role, password_changed: true });
     if (!res) { setSaving(false); setErr(sbErr("No se pudo guardar la contraseña")); return; }
     setCurrentUser(updated);
+    updateRemembered(currentUser.email, newPass);
     setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? updated : u) }));
     setSaving(false);
     onDone();
@@ -4872,7 +4984,7 @@ const AdminOnboarding = ({ onDone }) => {
       <div style={{ width: "100%", maxWidth: 380 }}>
         <div style={{ textAlign: "center", marginBottom: 32 }}>
           <div style={{ fontSize: 28, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 8 }}>
-            ¡Bienvenida, {currentUser.name}! 👋
+            ¡Hola, {currentUser.name}! 👋
           </div>
           <div style={{ fontSize: 15, color: t.textSub, lineHeight: 1.6 }}>
             Es tu primera vez. Elige una contraseña personal para acceder en el futuro.
@@ -4926,14 +5038,17 @@ const AdminApp = () => {
   const sel = db.clients.find(c => c.id === selId);
 
   const del = async id => {
-    if (!confirm("¿Eliminar este cliente? Se borrarán también sus reportes, pagos, mensajes, dieta, rutina y fotos. Esta acción no se puede deshacer.")) return;
+    if (!confirm("¿Eliminar a esta clienta? Se borrarán también sus reportes, pagos, mensajes, dieta, rutina y fotos. Esta acción no se puede deshacer.")) return;
     // Borra primero todo lo asociado para no dejar huérfanos
     const tables = ["checkins", "client_messages", "payment_history", "client_subscriptions", "client_questionnaires", "coach_notes", "weight_entries", "client_data"];
     for (const table of tables) {
       const okT = await sb.remove(table, "client_id", id);
-      if (!okT) { alert(sbErr("No se pudo eliminar todo del cliente")); return; }
+      if (!okT) { alert(sbErr("No se pudo eliminar todo de la clienta")); return; }
     }
-    await deleteClientStorage(id);
+    const storageOk = await deleteClientStorage(id);
+    const ok = await sb.remove("clients", "id", id);
+    if (!ok) { alert(sbErr("No se pudo eliminar a la clienta (sus datos asociados ya se borraron; recarga la app)")); return; }
+    if (!storageOk) alert("Clienta eliminada, pero algún archivo suyo puede haber quedado en el almacenamiento.");
     setDb(p => {
       const next = { ...p };
       next.clients = p.clients.filter(c => c.id !== id);
@@ -4942,18 +5057,18 @@ const AdminApp = () => {
       const { [id]: _rt, ...restRT } = p.routines;
       const { [id]: _dt, ...restDT } = p.diets;
       const { [id]: _cn, ...restCN } = p.coachNotes;
+      const { [id]: _ci, ...restCI } = (p.checkins || {});
       next.weightHistory = restWH; next.routines = restRT;
-      next.diets = restDT; next.coachNotes = restCN;
+      next.diets = restDT; next.coachNotes = restCN; next.checkins = restCI;
       return next;
     });
-    const ok = await sb.remove("clients", "id", id);
-    if (!ok) { alert(sbErr("No se pudo eliminar el cliente")); return; }
+    setSelId(null);
     setView("list");
   };
 
   const viewTitle = () => {
     if (view === "list") return "Panel Admin";
-    if (view === "new") return "Nuevo Cliente";
+    if (view === "new") return "Nueva clienta";
     if (view === "settings") return "Ajustes";
     if (view === "admins") return "Administradores";
     if (view === "chat") return "💬 Chat Admin";
@@ -4978,21 +5093,21 @@ const AdminApp = () => {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {view !== "list" && (
-              <button onClick={() => setView("list")} style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, marginRight: 4, flexShrink: 0 }}>
+              <button onClick={() => setView("list")} aria-label="Volver a la lista" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, marginRight: 4, flexShrink: 0 }}>
                 <Icon n="back" s={17}/>
               </button>
             )}
             <div>
               {view === "list" && <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>}
-              <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>{viewTitle()}</div>
+              <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "38vw" }}>{viewTitle()}</div>
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={loadFromSupabase} disabled={syncing}
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            <button onClick={() => loadFromSupabase()} disabled={syncing} aria-label="Actualizar datos"
               style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: syncing ? "default" : "pointer", color: syncing ? t.accent : t.textSub, fontSize: 16 }}>
               ↻
             </button>
-            <button onClick={() => { setView("notifications"); setUnreadNotifs(0); }}
+            <button onClick={() => { setView("notifications"); setUnreadNotifs(0); }} aria-label="Notificaciones"
               style={{ background: view==="notifications"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="notifications"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="notifications"?t.accent:t.textSub, fontSize: 18, position: "relative" }}>
               🔔
               {unreadNotifs > 0 && (
@@ -5001,11 +5116,11 @@ const AdminApp = () => {
                 </div>
               )}
             </button>
-            <button onClick={() => setView("chat")}
+            <button onClick={() => setView("chat")} aria-label="Chat de administradores"
               style={{ background: view==="chat"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="chat"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="chat"?t.accent:t.textSub, fontSize: 18 }}>
               💬
             </button>
-            <button onClick={() => setView("settings")}
+            <button onClick={() => setView("settings")} aria-label="Ajustes"
               style={{ background: view==="settings"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="settings"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="settings"?t.accent:t.textSub, fontSize: 18 }}>
               ⚙️
             </button>
@@ -5021,7 +5136,9 @@ const AdminApp = () => {
         {view === "requests"  && <AdminRequests onBack={() => setView("list")} onCreateClient={(req) => { setPrefilledRequest(req); setView("new"); }}/>}
         {view === "payments"  && <AdminPayments onBack={() => setView("list")} db={db} onSelClient={(id) => { setSelId(id); setView("detail"); }} onSummary={() => setView("paysummary")}/>}
         {view === "paysummary" && <AdminPaymentSummary onBack={() => setView("payments")} db={db}/>}
-        {view === "detail"    && sel && <ADetail client={sel} db={db} setDb={setDb} onDel={()=>del(sel.id)}/>}
+        {view === "detail"    && (sel
+          ? <ADetail client={sel} db={db} setDb={setDb} onDel={()=>del(sel.id)}/>
+          : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
         {view === "new"       && <ANewClient db={db} setDb={setDb} prefilled={prefilledRequest} onDone={()=>{ setPrefilledRequest(null); setView("list"); }}/>}
         {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} isSuperAdmin={isSuperAdmin}/>}
         {view === "paysettings" && isSuperAdmin && <AdminPaymentSettings onBack={() => setView("settings")}/>}
@@ -5100,7 +5217,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onLibrary, onErrors,
       return true;
     })
     .sort((a, b) => {
-      if (filter === "az") return a.name.localeCompare(b.name);
+      if (filter === "az") return String(a.name || "").localeCompare(String(b.name || ""), "es");
       if (filter === "done" || filter === "pending") {
         const aHas = !!(db.checkins?.[a.id]?.[relevantWeekKey]);
         const bHas = !!(db.checkins?.[b.id]?.[relevantWeekKey]);
@@ -5113,8 +5230,8 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onLibrary, onErrors,
   <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
     {/* Stats */}
     <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
-      {[{l:"Clientes",v:db.clients.length},{l:"Activos",v:db.clients.filter(c=>c.status==="active").length},{l:"Con Rutina",v:Object.keys(db.routines).length}].map(s=>(
-        <Card key={s.l} accent={s.l==="Activos"} style={{ padding: "14px 12px", textAlign: "center" }}>
+      {[{l:"Clientas",v:db.clients.length},{l:"Activas",v:db.clients.filter(c=>c.status==="active").length},{l:"Con Rutina",v:Object.keys(db.routines).length}].map(s=>(
+        <Card key={s.l} accent={s.l==="Activas"} style={{ padding: "14px 12px", textAlign: "center" }}>
           <div style={{ fontSize: 26, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>{s.v}</div>
           <div style={{ fontSize: 11, color: t.textSub, marginTop: 4, fontWeight: 600 }}>{s.l}</div>
         </Card>
@@ -5125,17 +5242,17 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onLibrary, onErrors,
     <div style={{ display: "flex", gap: 10 }}>
       <div style={{ flex: 1, position: "relative" }}>
         <div style={{ position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", color: t.textDim }}><Icon n="search" s={16}/></div>
-        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Buscar cliente..."
+        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Buscar clienta..." aria-label="Buscar clienta"
           style={{ width: "100%", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 14px 13px 40px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}
           onFocus={e=>e.target.style.borderColor=t.accent} onBlur={e=>e.target.style.borderColor=t.border}
         />
       </div>
-      <Btn onClick={onNew} style={{ paddingLeft: 16, paddingRight: 16 }}><Icon n="plus" s={18}/></Btn>
+      <Btn onClick={onNew} aria-label="Nueva clienta" style={{ paddingLeft: 16, paddingRight: 16 }}><Icon n="plus" s={18}/></Btn>
     </div>
 
     {/* Single filter row */}
     <div style={{ overflowX: "auto", display: "flex", gap: 8, paddingBottom: 2, scrollbarWidth: "none" }}>
-      {[["all","Todos"],["done","✅ Check-in"],["pending","⏳ Pendientes"],["active","🟢 Activos"],["inactive","⚫ Inactivos"],["az","A-Z"]].map(([val, lbl]) => (
+      {[["all","Todas"],["done","✅ Check-in"],["pending","⏳ Pendientes"],["active","🟢 Activas"],["inactive","⚫ Inactivas"],["az","A-Z"]].map(([val, lbl]) => (
         <button key={val} onClick={() => setFilter(val)}
           style={{ background: filter===val ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter===val ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "8px 14px", color: filter===val ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", transition: "all 0.15s", flexShrink: 0 }}>
           {lbl}
@@ -5201,14 +5318,14 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onLibrary, onErrors,
     </div>
 
     {/* List */}
-    {filtered.length === 0 && <Empty icon="users" text={filter==="done" ? "Ningún cliente ha hecho check-in esta semana" : filter==="pending" ? "Todos los clientes han hecho check-in 🎉" : "Sin clientes"}/>}
+    {filtered.length === 0 && <Empty icon="users" text={filter==="done" ? "Ninguna clienta ha hecho check-in esta semana" : filter==="pending" ? "Todas las clientas han hecho check-in 🎉" : "Sin clientas"}/>}
     {filtered.map(c => {
       const lastW = (db.weightHistory[c.id]||[]).slice(-1)[0];
       const hasCheckin = !!(db.checkins?.[c.id]?.[relevantWeekKey]);
       const unread = unreadCounts[c.id] || 0;
       // Calculate streak
       const clientCheckins = db.checkins?.[c.id] || {};
-      const allDoneKeys = Object.keys(clientCheckins).sort();
+      const allDoneKeys = Object.keys(clientCheckins).sort(); // racha: semanas con check-in seguidas en el historial
       let streak = 0;
       for (let i = allDoneKeys.length - 1; i >= 0; i--) {
         if (clientCheckins[allDoneKeys[i]]) streak++;
@@ -5285,6 +5402,7 @@ const ADetail = ({ client, db, setDb, onDel }) => {
   ];
   const visibleTabs = baseTabs.filter(t2 => t2.hideForService !== client.service_type);
   useEffect(() => { setTab("profile"); }, [client.id]);
+  useEffect(() => { if (!visibleTabs.some(t2 => t2.id === tab)) setTab("profile"); }, [client.service_type]);
 
   // Helper to display admin name — looks first in admins (from context),
   // falls back to db.users for backwards compatibility
@@ -5307,14 +5425,14 @@ const ADetail = ({ client, db, setDb, onDel }) => {
             <div style={{ fontSize: 13, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{client.email}</div>
             <div style={{ fontSize: 13, color: t.textSub, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{client.phone}</div>
           </div>
-          <button onClick={onDel} style={{ background: t.dangerAlpha, border: `1px solid rgba(224,90,90,0.2)`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.danger, flexShrink: 0 }}>
+          <button onClick={onDel} aria-label="Eliminar clienta" style={{ background: t.dangerAlpha, border: `1px solid rgba(224,90,90,0.2)`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.danger, flexShrink: 0 }}>
             <Icon n="trash" s={15}/>
           </button>
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-          <Pill color="accent">Activo</Pill>
-          <Pill>{client.age} años</Pill>
-          <Pill>{client.height} cm</Pill>
+          <Pill color={client.status === "active" ? "accent" : "danger"}>{client.status === "active" ? "Activa" : "Inactiva"}</Pill>
+          {client.age > 0 && <Pill>{client.age} años</Pill>}
+          {client.height > 0 && <Pill>{client.height} cm</Pill>}
           {(db.weightHistory[client.id]||[]).slice(-1)[0] && <Pill>{(db.weightHistory[client.id]||[]).slice(-1)[0].weight} kg</Pill>}
         </div>
         {/* Service & assignments */}
@@ -5360,13 +5478,15 @@ const ADetail = ({ client, db, setDb, onDel }) => {
 const AQuestionnaireTab = ({ client }) => {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
       try {
-        const rows = await sb.select("client_questionnaires", `?client_id=eq.${client.id}`);
-        if (rows && rows.length > 0) setData(rows[0]);
+        const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}`);
+        if (!rows) setLoadError(true);
+        else if (rows.length > 0) setData(rows[0]);
       } catch (e) {
         console.error("[AQuestionnaireTab] Error:", e);
       }
@@ -5376,16 +5496,17 @@ const AQuestionnaireTab = ({ client }) => {
 
   if (loading) return <div style={{ textAlign: "center", color: t.textSub, padding: 40, animation: "pulse 1.5s infinite" }}>Cargando...</div>;
 
+  if (loadError) return <Empty icon="alert" text="No se pudo cargar el cuestionario. Recarga la app e inténtalo de nuevo."/>;
   if (!data) return (
-    <Empty icon="notes" text="El cliente aún no ha rellenado el cuestionario inicial"/>
+    <Empty icon="notes" text="La clienta aún no ha rellenado el cuestionario inicial"/>
   );
 
-  const a = data.answers || {};
+  const a = (data.answers && typeof data.answers === "object" && !Array.isArray(data.answers)) ? data.answers : {};
 
   const Line = ({ label, value, highlight }) => (
     <div style={{ marginBottom: 12 }}>
       <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 4 }}>{label}</div>
-      <div style={{ fontSize: 14, color: highlight ? t.accent : t.text, fontWeight: highlight ? 700 : 500, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{value || <span style={{ color: t.textDim, fontWeight: 400 }}>—</span>}</div>
+      <div style={{ fontSize: 14, color: highlight ? t.accent : t.text, fontWeight: highlight ? 700 : 500, lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{(value === "" || value == null) ? <span style={{ color: t.textDim, fontWeight: 400 }}>—</span> : String(Array.isArray(value) ? value.join(", ") : value)}</div>
     </div>
   );
 
@@ -5403,15 +5524,16 @@ const AQuestionnaireTab = ({ client }) => {
   const fmtSteps = s => ({ "<5k": "menos 5.000", "5-8k": "5.000-8.000", "8-10k": "8.000-10.000", "10k+": "más 10.000" }[s] || s);
   const fmtYN = v => v === "si" ? "Sí" : v === "no" ? "No" : v;
 
-  const completedAt = data.completed_at ? new Date(data.completed_at).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : "";
+  const completedDate = data.completed_at ? new Date(data.completed_at) : null;
+  const completedAt = completedDate && !isNaN(completedDate.getTime()) ? completedDate.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : "fecha desconocida";
 
   const resetQuestionnaire = async () => {
-    if (!confirm(`¿Eliminar el cuestionario de ${client.name}? El cliente podrá rellenarlo de nuevo desde su app.`)) return;
+    if (!confirm(`¿Eliminar el cuestionario de ${client.name}? La clienta podrá rellenarlo de nuevo desde su app.`)) return;
     try {
       const ok = await sb.remove("client_questionnaires", "client_id", client.id);
       if (!ok) return alert(sbErr("No se pudo eliminar el cuestionario"));
       setData(null);
-      alert("Cuestionario eliminado. El cliente verá el banner para rellenarlo de nuevo.");
+      alert("Cuestionario eliminado. La clienta verá el banner para rellenarlo de nuevo.");
     } catch (e) {
       alert("Error al eliminar: " + e.message);
     }
@@ -5515,7 +5637,9 @@ const AEditProfile = ({ client, db, setDb }) => {
   useEffect(() => { setF({...client}); setSaved(false); setResetDone(false); setNewPassword(""); }, [client.id]);
 
   const save = async () => {
+    if (!String(f.name || "").trim()) return alert("El nombre es obligatorio");
     const vErr = validateAll([
+      validateEmail(f.email),
       validateAge(f.age),
       validateHeight(f.height),
       validatePhone(f.phone),
@@ -5524,28 +5648,36 @@ const AEditProfile = ({ client, db, setDb }) => {
     const cleanEmail = (f.email || "").trim() || null;
     if (cleanEmail && db.clients.some(c => c.id !== client.id && c.email?.toLowerCase() === cleanEmail.toLowerCase()))
       return alert("Ese correo ya tiene un usuario");
+    if (cleanEmail) {
+      const dupAdmin = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+      if (!dupAdmin) return alert(sbErr("No se pudo comprobar el usuario"));
+      if (dupAdmin.length) return alert("Ese correo ya tiene un usuario");
+    }
     const res = await sb.upsert("clients", {
       id: f.id, user_id: f.userId || f.id,
-      name: f.name, email: cleanEmail, phone: f.phone || null,
+      name: String(f.name).trim(), email: cleanEmail, phone: f.phone || null,
       age: f.age ? parseInt(f.age) : null,
       height_cm: f.height ? parseInt(f.height) : null,
       gender: f.gender || null,
       goal: f.goal, personal_notes: f.personalNotes,
       injuries: f.injuries, status: f.status || "active",
-      start_date: f.startDate, avatar: f.avatar,
+      start_date: isValidDateStr(f.startDate) ? f.startDate : null, avatar: initialsOf(f.name),
       captador_id: f.captador_id || null,
       entrenador_id: f.entrenador_id || null,
       service_type: f.service_type || "full",
     });
     if (!res) return alert(sbErr("No se pudo guardar"));
-    setDb(p=>({...p,clients:p.clients.map(c=>c.id===client.id?{...f,email:cleanEmail||""}:c)}));
+    setDb(p=>({...p,
+      clients:p.clients.map(c=>c.id===client.id?{...f,name:String(f.name).trim(),email:cleanEmail||"",avatar:initialsOf(f.name)}:c),
+      users:p.users.map(u=>u.clientId===client.id?{...u,email:cleanEmail||"",name:String(f.name).trim()}:u),
+    }));
     setSaved(true); setTimeout(()=>setSaved(false),2000);
   };
 
   const resetPassword = async () => {
     const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
     const pwd = Array.from({length: 10}, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-    const res = await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email || null, password: pwd, password_changed: false });
+    const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { password: pwd, password_changed: false });
     if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
     setNewPassword(pwd);
     setResetDone(true);
@@ -5557,8 +5689,9 @@ const AEditProfile = ({ client, db, setDb }) => {
     }));
   };
 
-  const copyPassword = () => {
-    navigator.clipboard?.writeText(newPassword).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); });
+  const copyPassword = async () => {
+    if (await copyText(newPassword)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    else alert("No se pudo copiar. Apunta la contraseña manualmente.");
   };
 
   const fld = k => ({ value: f[k]||"", onChange: v => setF(p=>({...p,[k]:v})) });
@@ -5568,14 +5701,14 @@ const AEditProfile = ({ client, db, setDb }) => {
       {/* Active/Inactive toggle */}
       <div style={{ background: t.bgCard, border: `1.5px solid ${client.status === "active" ? "rgba(229,140,196,0.2)" : "rgba(224,90,90,0.2)"}`, borderRadius: 14, padding: "14px 18px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Estado del cliente</div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Estado de la clienta</div>
           <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>
-            {client.status === "active" ? "🟢 Activo — acceso completo a la app" : "⚫ Inactivo — sin acceso a la app"}
+            {client.status === "active" ? "🟢 Activa — acceso completo a la app" : "⚫ Inactiva — sin acceso a la app"}
           </div>
         </div>
         <button onClick={async () => {
           const newStatus = client.status === "active" ? "inactive" : "active";
-          const res = await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email || null, status: newStatus });
+          const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { status: newStatus });
           if (!res) return alert(sbErr("No se pudo guardar el estado"));
           const updated = { ...f, status: newStatus };
           setF(updated);
@@ -5586,13 +5719,13 @@ const AEditProfile = ({ client, db, setDb }) => {
         </button>
       </div>
       <div style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
-        <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 12 }}>ACCESO DEL CLIENTE</div>
+        <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 12 }}>ACCESO DE LA CLIENTA</div>
         <div style={{ fontSize: 13, color: t.textSub, marginBottom: 4 }}>
           Usuario: <span style={{ color: t.text, fontWeight: 700 }}>{client.email}</span>
         </div>
         <div style={{ fontSize: 13, color: t.textSub, marginBottom: 14 }}>
           Contraseña: {client.passwordChanged
-            ? <span style={{ color: t.textDim }}>🔒 Personalizada por el cliente</span>
+            ? <span style={{ color: t.textDim }}>🔒 Personalizada por la clienta</span>
             : <span style={{ color: t.text, fontWeight: 700, fontFamily: "monospace" }}>{client.password || "—"}</span>
           }
         </div>
@@ -5606,7 +5739,7 @@ const AEditProfile = ({ client, db, setDb }) => {
                 {copied ? "✓ Copiada" : "📋 Copiar"}
               </button>
             </div>
-            <div style={{ fontSize: 11, color: t.textSub, marginTop: 6 }}>Envía esta contraseña al cliente para que pueda acceder.</div>
+            <div style={{ fontSize: 11, color: t.textSub, marginTop: 6 }}>Envía esta contraseña a la clienta para que pueda acceder.</div>
           </div>
         )}
         <Btn onClick={resetPassword} variant="ghost" size="sm">🔄 Resetear contraseña</Btn>
@@ -5647,193 +5780,15 @@ const AEditProfile = ({ client, db, setDb }) => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ─── WORD IMPORTER (v1.3.3) ───────────────────────────────────────────────────
-// ═══════════════════════════════════════════════════════════════════════════════
-const WordImporter = ({ onImport }) => {
-  const [phase, setPhase]   = useState("idle");   // idle | reading | parsing | preview | error
-  const [preview, setPreview] = useState(null);
-  const [errMsg, setErrMsg]   = useState("");
-  const fileRef = useRef(null);
-
-  const reset = () => { setPhase("idle"); setPreview(null); setErrMsg(""); if (fileRef.current) fileRef.current.value = ""; };
-
-  const handleFile = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (!file.name.match(/\.(docx|doc)$/i)) { setErrMsg("Solo se aceptan archivos .docx"); setPhase("error"); return; }
-
-    setPhase("reading");
-    try {
-      // 1. Extract text with mammoth
-      const arrayBuffer = await file.arrayBuffer();
-      let mammoth;
-      try {
-        mammoth = await import("mammoth");
-      } catch {
-        setErrMsg("No se pudo cargar el lector de documentos. Inténtalo de nuevo."); setPhase("error"); return;
-      }
-      const result = await mammoth.extractRawText({ arrayBuffer });
-      const rawText  = result.value;
-      if (!rawText.trim()) { setErrMsg("El documento está vacío o no se pudo leer."); setPhase("error"); return; }
-
-      // 2. Send to Claude API for structured parsing
-      setPhase("parsing");
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 1000,
-          messages: [{
-            role: "user",
-            content: `Eres un asistente de entrenamiento. Analiza el siguiente texto extraído de un documento Word con una rutina de entrenamiento y devuelve ÚNICAMENTE un JSON válido (sin markdown, sin explicaciones, sin bloques de código) con esta estructura exacta:
-
-{
-  "name": "nombre de la rutina",
-  "days": [
-    {
-      "id": "d1",
-      "name": "nombre del día",
-      "coachTip": "",
-      "exercises": [
-        { "name": "nombre ejercicio", "sets": 3, "reps": "10-12", "rest": "90s", "notes": "" }
-      ]
-    }
-  ]
-}
-
-Reglas:
-- sets debe ser un número entero
-- reps debe ser string (ej: "10", "8-10", "12", "Máx")
-- rest debe ser string (ej: "90s", "2min", "60s")
-- Si no encuentras descanso, usa "90s"
-- Si no encuentras series, usa 3
-- Extrae TODOS los ejercicios que encuentres
-- Si el texto no tiene estructura de rutina clara, devuelve igualmente el mejor JSON posible
-
-TEXTO DEL DOCUMENTO:
-${rawText.slice(0, 6000)}`
-          }]
-        })
-      });
-
-      if (!response.ok) { setErrMsg(`Error de API (${response.status}). Inténtalo de nuevo.`); setPhase("error"); return; }
-
-      const data = await response.json();
-      const rawJson = data.content?.find(b => b.type === "text")?.text || "";
-
-      // 3. Parse JSON — strip any accidental markdown fences
-      const clean = rawJson.replace(/```json|```/g, "").trim();
-      let parsed;
-      try { parsed = JSON.parse(clean); } catch {
-        setErrMsg("No se pudo interpretar la respuesta. Revisa el formato del documento."); setPhase("error"); return;
-      }
-
-      // 4. Normalize IDs
-      if (parsed.days) {
-        parsed.days = parsed.days.map((d, i) => ({ ...d, id: `d${Date.now()}_${i}`, coachTip: d.coachTip || "" }));
-      }
-
-      setPreview(parsed);
-      setPhase("preview");
-
-    } catch (err) {
-      console.error("WordImporter error:", err);
-      setErrMsg(`Error al procesar el archivo: ${err.message}`);
-      setPhase("error");
-    }
-  };
-
-  // ── RENDER ────────────────────────────────────────────────────────────────
-  return (
-    <div style={{ marginBottom: 20 }}>
-      {/* Collapsed trigger */}
-      {phase === "idle" && (
-        <label style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(229,140,196,0.06)", border: `1.5px dashed rgba(229,140,196,0.25)`, borderRadius: 14, padding: "14px 18px", cursor: "pointer" }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-            <span style={{ fontSize: 20 }}>📄</span>
-          </div>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: t.accent }}>Importar rutina desde Word</div>
-            <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>Sube un archivo .docx y la IA extraerá la rutina automáticamente</div>
-          </div>
-          <input ref={fileRef} type="file" accept=".docx,.doc" onChange={handleFile} style={{ display: "none" }}/>
-        </label>
-      )}
-
-      {/* Reading */}
-      {phase === "reading" && (
-        <div style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 14, padding: "18px", textAlign: "center" }}>
-          <div style={{ fontSize: 24, marginBottom: 8 }}>📖</div>
-          <div style={{ color: t.textSub, fontSize: 14, fontWeight: 600 }}>Leyendo el documento...</div>
-        </div>
-      )}
-
-      {/* Parsing */}
-      {phase === "parsing" && (
-        <div style={{ background: t.bgCard, border: `1.5px solid rgba(229,140,196,0.25)`, borderRadius: 14, padding: "18px", textAlign: "center" }}>
-          <div style={{ fontSize: 24, marginBottom: 8, animation: "pulse 1.2s infinite" }}>🤖</div>
-          <div style={{ color: t.accent, fontSize: 14, fontWeight: 700 }}>Analizando con IA...</div>
-          <div style={{ color: t.textSub, fontSize: 12, marginTop: 4 }}>Extrayendo ejercicios, series y repeticiones</div>
-        </div>
-      )}
-
-      {/* Error */}
-      {phase === "error" && (
-        <div style={{ background: t.dangerAlpha, border: `1.5px solid rgba(224,90,90,0.25)`, borderRadius: 14, padding: "16px 18px" }}>
-          <div style={{ color: t.danger, fontWeight: 700, fontSize: 14, marginBottom: 6 }}>⚠️ {errMsg}</div>
-          <Btn onClick={reset} variant="ghost" size="sm">Reintentar</Btn>
-        </div>
-      )}
-
-      {/* Preview */}
-      {phase === "preview" && preview && (
-        <div style={{ background: t.bgCard, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 14, overflow: "hidden" }}>
-          {/* Header */}
-          <div style={{ padding: "14px 18px", borderBottom: `1px solid ${t.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: t.accent }}>✅ Rutina detectada</div>
-              <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>{preview.name} · {preview.days?.length || 0} días · {preview.days?.reduce((acc, d) => acc + (d.exercises?.length || 0), 0)} ejercicios</div>
-            </div>
-            <button onClick={reset} style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, padding: 4 }}><Icon n="x" s={15}/></button>
-          </div>
-
-          {/* Day preview list */}
-          <div style={{ maxHeight: 260, overflowY: "auto", padding: "10px 14px" }}>
-            {(preview.days || []).map((day, di) => (
-              <div key={di} style={{ marginBottom: 10 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 5 }}>
-                  <span style={{ color: t.accent, marginRight: 6 }}>Día {di + 1}</span>{day.name}
-                </div>
-                {(day.exercises || []).map((ex, ei) => (
-                  <div key={ei} style={{ display: "flex", justifyContent: "space-between", padding: "5px 8px", background: t.bgElevated, borderRadius: 7, marginBottom: 3 }}>
-                    <span style={{ fontSize: 12, color: t.text, flex: 1 }}>{ex.name}</span>
-                    <span style={{ fontSize: 12, color: t.accent, fontWeight: 700, flexShrink: 0, marginLeft: 8 }}>{ex.sets}×{ex.reps}</span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          {/* Actions */}
-          <div style={{ padding: "12px 14px", borderTop: `1px solid ${t.border}`, display: "flex", gap: 8 }}>
-            <Btn onClick={() => { onImport(preview); reset(); }} size="sm">
-              <Icon n="check" s={14}/> Aplicar rutina
-            </Btn>
-            <Btn onClick={reset} variant="ghost" size="sm">Descartar</Btn>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 // ─── AEditRoutine ─────────────────────────────────────────────────────────────
 // Reused for both client routines AND template editing (when templateMode is true)
 const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, templateRow = null, onTemplateSaved = null }) => {
   const { customExercises, currentUser } = useApp();
-  const [r, setR] = useState(init||{name:"",days:[]});
+  const normalizeRoutine = rt => ({
+    name: "", days: [], ...(rt && typeof rt === "object" ? rt : {}),
+    days: asArray(rt?.days).filter(Boolean).map(d => ({ name: "Día", coachTip: "", ...d, exercises: asArray(d.exercises).filter(Boolean) })),
+  });
+  const [r, setR] = useState(() => normalizeRoutine(init));
   const [saved, setSaved] = useState(false);
   const [showPickerFor, setShowPickerFor] = useState(null); // day index or null
   const [showTplList, setShowTplList] = useState(false);
@@ -5842,13 +5797,13 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
   const [pdfUploading, setPdfUploading] = useState(false);
   const [pdfError, setPdfError] = useState("");
   const pdfInputRef = useRef(null);
-  useEffect(() => { setR(init||{name:"",days:[]}); setSaved(false); }, [client?.id, templateRow?.id]);
+  useEffect(() => { setR(normalizeRoutine(init)); setSaved(false); }, [client?.id, templateRow?.id]);
 
   const save = async () => {
     if (templateMode && templateRow) {
       // Save back to routine_templates
       try {
-        await sb.upsert("routine_templates", {
+        const res = await sb.upsert("routine_templates", {
           id: templateRow.id,
           name: r.name || templateRow.name,
           is_base: templateRow.is_base || false,
@@ -5858,6 +5813,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
           created_by_name: templateRow.created_by_name || currentUser?.name || null,
           updated_at: new Date().toISOString(),
         });
+        if (!res) return alert(sbErr("No se pudo guardar la plantilla"));
         setSaved(true); setTimeout(()=>setSaved(false),2000);
         if (onTemplateSaved) onTemplateSaved(r);
       } catch (e) {
@@ -5909,14 +5865,15 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
     setPdfError("");
     try {
       const marker = "/storage/v1/object/public/checkin-photos/";
-      const idx = r.pdf_url.indexOf(marker);
+      const idx = String(r.pdf_url).indexOf(marker);
       if (idx >= 0) {
         const path = r.pdf_url.slice(idx + marker.length);
-        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        const delRes = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
           method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
         }, 30000);
+        if (!delRes.ok) { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la rutina."); return; }
       }
-    } catch {}
+    } catch { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la rutina."); return; }
     const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = r;
     await persistRoutine({ ...rest, days: rest.days || [] });
   };
@@ -6051,12 +6008,9 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
 
   const deleteTemplate = async (tplId, tplName) => {
     if (!confirm(`¿Eliminar la plantilla "${tplName}"? Esta acción no se puede deshacer.`)) return;
-    try {
-      await sb.remove("routine_templates", "id", tplId);
-      setMyTemplates(p => p.filter(t => t.id !== tplId));
-    } catch {
-      alert("Error al eliminar");
-    }
+    const ok = await sb.remove("routine_templates", "id", tplId);
+    if (!ok) return alert(sbErr("No se pudo eliminar la plantilla"));
+    setMyTemplates(p => p.filter(t => t.id !== tplId));
   };
 
   const saveAsTemplate = async () => {
@@ -6069,7 +6023,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
     const genderOpt = prompt("¿Para qué género? Escribe: hombre / mujer / ambos", "ambos");
     const gender = genderOpt === "hombre" ? "male" : genderOpt === "mujer" ? "female" : "any";
     try {
-      await sb.insert("routine_templates", {
+      const res = await sb.insert("routine_templates", {
         id: "rt-" + Date.now() + Math.random().toString(36).slice(2, 6),
         name: name.trim(),
         is_base: false,
@@ -6078,6 +6032,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
         created_by: currentUser?.id || null,
         created_by_name: currentUser?.name || null,
       });
+      if (!res) return alert(sbErr("No se pudo guardar la plantilla"));
       alert(`✓ Plantilla "${name}" guardada.`);
     } catch (e) {
       alert("Error al guardar la plantilla: " + (e?.message || "desconocido"));
@@ -6148,7 +6103,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       {!templateMode && (!r.days || r.days.length === 0) && (
         <Card accent style={{ marginBottom: 16 }}>
           <div style={{ fontSize: 14, fontWeight: 800, color: t.text, marginBottom: 4 }}>📋 Empezar una rutina</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>Elige por dónde empezar. Hasta que guardes, el cliente no verá nada.</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>Elige por dónde empezar. Hasta que guardes, la clienta no verá nada.</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {client.gender && (
               <button onClick={() => loadBaseRoutine(client.gender)} disabled={loadingBase}
@@ -6183,14 +6138,11 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
           </div>
           {!client.gender && (
             <div style={{ marginTop: 12, fontSize: 11, color: t.textDim, fontStyle: "italic" }}>
-              💡 Define el género del cliente en su perfil para poder cargar la rutina base.
+              💡 Define el género de la clienta en su perfil para poder cargar la rutina base.
             </div>
           )}
         </Card>
       )}
-
-      {/* Word importer */}
-      {!templateMode && <WordImporter onImport={imported => setR(prev => ({ ...imported, pdf_url: prev.pdf_url, pdf_name: prev.pdf_name, pdf_uploaded_at: prev.pdf_uploaded_at }))}/>}
 
 
       {/* Rutina en PDF */}
@@ -6202,11 +6154,11 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
             <div style={{ fontSize: 13, color: t.text, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.pdf_name || "rutina.pdf"}</div>
             {r.pdf_uploaded_at && (
               <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
-                Subido el {new Date(r.pdf_uploaded_at).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" })}
+                Subido el {fmtDateEs(String(r.pdf_uploaded_at).slice(0, 10))}
               </div>
             )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
-              <a href={r.pdf_url} target="_blank" rel="noopener noreferrer"
+              <a href={safeHttpsUrl(r.pdf_url) || "#"} target="_blank" rel="noopener noreferrer"
                 style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 10, padding: "10px", fontSize: 12, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
                 Ver PDF
               </a>
@@ -6240,7 +6192,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       {r.days.map((day,di)=>(
         <Card key={day.id} style={{marginBottom:12}}>
           <div style={{display:"flex",gap:8,marginBottom:8}}>
-            <input value={day.name} onChange={e=>setDayName(di,e.target.value)} style={{...si,flex:1,padding:"10px 12px",fontSize:14}}/>
+            <input value={day.name ?? ""} aria-label="Nombre del día" onChange={e=>setDayName(di,e.target.value)} style={{...si,flex:1,padding:"10px 12px",fontSize:14}}/>
             <button onClick={()=>rmDay(di)} style={{background:t.dangerAlpha,border:"none",borderRadius:8,minWidth:44,minHeight:44,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:t.danger,flexShrink:0}}><Icon n="trash" s={14}/></button>
           </div>
           {/* Coach tip */}
@@ -6249,13 +6201,13 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
             style={{...si,width:"100%",boxSizing:"border-box",resize:"vertical",marginBottom:10,padding:"8px 10px",fontSize:12,lineHeight:1.5}}/>
           {day.exercises.map((ex,ei)=>{
             const muscleCfg = MUSCLE_GROUPS.find(m => m.key === ex.muscle);
-            const detailed = ex.setsList && ex.setsList.length > 0;
+            const detailed = asArray(ex.setsList).length > 0;
             return (
               <div key={ei} style={{background:t.bgElevated,borderRadius:10,padding:10,marginBottom:8,borderLeft:muscleCfg?`3px solid ${muscleCfg.color}`:"none"}}>
                 <div style={{display:"flex",gap:8,marginBottom:8,alignItems:"center"}}>
                   {ex.emoji && <span style={{fontSize:18}}>{ex.emoji}</span>}
-                  <input value={ex.name} onChange={e=>setEx(di,ei,"name",e.target.value)} placeholder="Nombre del ejercicio" style={{...si,flex:1}}/>
-                  <button onClick={()=>rmEx(di,ei)} style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,minWidth:36,minHeight:36,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon n="x" s={14}/></button>
+                  <input value={ex.name ?? ""} aria-label="Nombre del ejercicio" onChange={e=>setEx(di,ei,"name",e.target.value)} placeholder="Nombre del ejercicio" style={{...si,flex:1}}/>
+                  <button onClick={()=>rmEx(di,ei)} style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,minWidth:40,minHeight:40,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}} aria-label="Eliminar ejercicio"><Icon n="x" s={14}/></button>
                 </div>
 
                 {detailed ? (
@@ -6267,9 +6219,9 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
                     {ex.setsList.map((s, idx) => (
                       <div key={s.id} style={{ display: "grid", gridTemplateColumns: "36px 1fr 1fr 32px", gap: 6, marginBottom: 5, alignItems: "center" }}>
                         <div style={{ background: muscleCfg ? `${muscleCfg.color}22` : t.accentAlpha, color: muscleCfg ? muscleCfg.color : t.accent, borderRadius: 6, padding: "10px 0", textAlign: "center", fontSize: 13, fontWeight: 900, height: 40, display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box" }}>{idx + 1}</div>
-                        <input value={s.reps} onChange={e => updSet(di, ei, s.id, "reps", e.target.value)} placeholder="10"
+                        <input value={s.reps ?? ""} aria-label="Repeticiones" onChange={e => updSet(di, ei, s.id, "reps", e.target.value)} placeholder="10"
                           style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 8, padding: "0 6px", color: t.text, fontFamily: "inherit", outline: "none", textAlign: "center", height: 40, width: "100%", boxSizing: "border-box", minWidth: 0 }}/>
-                        <input value={s.rir || ""} onChange={e => updSet(di, ei, s.id, "rir", e.target.value)} placeholder="—"
+                        <input aria-label="RIR o peso" value={s.rir || ""} onChange={e => updSet(di, ei, s.id, "rir", e.target.value)} placeholder="—"
                           style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 8, padding: "0 6px", color: t.text, fontFamily: "inherit", outline: "none", textAlign: "center", height: 40, width: "100%", boxSizing: "border-box", minWidth: 0 }}/>
                         <button onClick={() => rmSet(di, ei, s.id)} disabled={ex.setsList.length <= 1}
                           style={{ background: "none", border: "none", cursor: ex.setsList.length <= 1 ? "not-allowed" : "pointer", color: t.textDim, padding: 0, opacity: ex.setsList.length <= 1 ? 0.3 : 1, display: "flex", alignItems: "center", justifyContent: "center", height: 40 }}>
@@ -6284,7 +6236,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
                     {/* Rest */}
                     <div style={{ marginBottom: 4 }}>
                       <div style={{fontSize:9,color:t.textDim,fontWeight:700,marginBottom:4,textAlign:"center",letterSpacing:"0.05em"}}>DESCANSO ENTRE SERIES</div>
-                      <input value={ex.rest} onChange={e=>setEx(di,ei,"rest",e.target.value)} placeholder="90s"
+                      <input value={ex.rest ?? ""} aria-label="Descanso entre series" onChange={e=>setEx(di,ei,"rest",e.target.value)} placeholder="90s"
                         style={{ background: t.bg, border: `1px solid ${t.border}`, borderRadius: 8, padding: "0 6px", color: t.text, fontFamily: "inherit", outline: "none", textAlign: "center", height: 40, width: "100%", boxSizing: "border-box" }}/>
                     </div>
                     <button onClick={() => toggleDetailed(di, ei)}
@@ -6299,7 +6251,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
                       {[["Series","sets"],["Reps","reps"],["Descanso","rest"]].map(([lbl,k])=>(
                         <div key={k}>
                           <div style={{fontSize:9,color:t.textDim,fontWeight:700,marginBottom:3,textAlign:"center",letterSpacing:"0.05em"}}>{lbl.toUpperCase()}</div>
-                          <input value={ex[k]} onChange={e=>setEx(di,ei,k,e.target.value)} style={{...si,textAlign:"center",width:"100%",boxSizing:"border-box"}}/>
+                          <input value={ex[k] ?? ""} aria-label={lbl} onChange={e=>setEx(di,ei,k,e.target.value)} style={{...si,textAlign:"center",width:"100%",boxSizing:"border-box"}}/>
                         </div>
                       ))}
                     </div>
@@ -6311,7 +6263,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
                 )}
 
                 {/* Optional notes */}
-                <input value={ex.notes || ""} onChange={e => setEx(di,ei,"notes",e.target.value)}
+                <input aria-label="Nota del ejercicio" value={ex.notes || ""} onChange={e => setEx(di,ei,"notes",e.target.value)}
                   placeholder="Nota general del ejercicio (técnica, recordatorio...)"
                   style={{...si, width: "100%", boxSizing: "border-box", marginTop: 6, fontSize: 11}}/>
               </div>
@@ -6349,9 +6301,10 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
   const [search, setSearch] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("all");
 
-  const filtered = exercises.filter(e => {
+  const filtered = asArray(exercises).filter(e => {
+    if (!e) return false;
     if (muscleFilter !== "all" && e.muscle_group !== muscleFilter) return false;
-    if (search && !e.name.toLowerCase().includes(search.toLowerCase())) return false;
+    if (search && !String(e.name || "").toLowerCase().includes(search.toLowerCase())) return false;
     return true;
   });
 
@@ -6365,7 +6318,7 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
         <div style={{ fontSize: 20, fontWeight: 900, color: t.text, marginBottom: 12 }}>💪 Elegir ejercicio</div>
 
         {/* Search */}
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar..." autoFocus
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar..." aria-label="Buscar ejercicio" autoFocus
           style={{ width: "100%", boxSizing: "border-box", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", marginBottom: 10 }}/>
 
         {/* Muscle group filter */}
@@ -6588,7 +6541,7 @@ const MacroCalculator = ({ onAdd }) => {
 
           {/* Search */}
           <input value={search} onChange={e => { setSearch(e.target.value); setSelected(null); }}
-            placeholder="Buscar alimento... (ej: pollo)"
+            placeholder="Buscar alimento... (ej: pollo)" aria-label="Buscar alimento"
             style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 14px", color: t.text, fontSize: 13, fontFamily: "inherit", outline: "none", boxSizing: "border-box", marginBottom: 6 }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}
@@ -6614,7 +6567,7 @@ const MacroCalculator = ({ onAdd }) => {
               <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
                 <span style={{ fontSize: 16 }}>{selected.emoji}</span>
                 <span style={{ fontSize: 13, color: t.text, fontWeight: 700, flex: 1 }}>{selected.name}</span>
-                <input type="number" value={grams} onChange={e => setGrams(e.target.value)} min="1" max="2000"
+                <input type="number" inputMode="numeric" aria-label="Gramos" value={grams} onChange={e => setGrams(e.target.value)} min="1" max="2000"
                   style={{ width: 70, background: t.bgInput, border: `1.5px solid ${t.accent}`, borderRadius: 8, padding: "8px 10px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", textAlign: "center", fontWeight: 700 }}/>
                 <span style={{ fontSize: 12, color: t.textSub }}>g</span>
               </div>
@@ -6760,15 +6713,16 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     // Best effort: borrar el objeto de Storage
     try {
       const marker = "/storage/v1/object/public/checkin-photos/";
-      const idx = d.pdf_url.indexOf(marker);
+      const idx = String(d.pdf_url).indexOf(marker);
       if (idx >= 0) {
         const path = d.pdf_url.slice(idx + marker.length);
-        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        const delRes = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
           method: "DELETE",
           headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
         }, 30000);
+        if (!delRes.ok) { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la dieta."); return; }
       }
-    } catch {}
+    } catch { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la dieta."); return; }
     const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = d;
     await persistDiet({ ...rest, meals: rest.meals || [] });
   };
@@ -7071,13 +7025,14 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     const genderOpt = prompt("¿Para qué género? Escribe: hombre / mujer / ambos", "ambos");
     const gender = genderOpt === "hombre" ? "male" : genderOpt === "mujer" ? "female" : "any";
     try {
-      await sb.insert("diet_templates", {
+      const res = await sb.insert("diet_templates", {
         name: name.trim(),
         gender,
         diet_json: d,
         created_by: currentUser?.id || null,
         created_by_name: currentUser?.name || null,
       });
+      if (!res) return alert(sbErr("No se pudo guardar la plantilla"));
       alert(`✓ Plantilla "${name}" guardada. Disponible para todos los admins.`);
     } catch (e) {
       alert("Error al guardar la plantilla: " + (e?.message || "desconocido"));
@@ -7132,12 +7087,9 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
 
   const deleteTemplate = async (tplId, tplName) => {
     if (!confirm(`¿Eliminar la plantilla "${tplName}"? Esta acción no se puede deshacer.`)) return;
-    try {
-      await sb.remove("diet_templates", "id", tplId);
-      setMyTemplates(p => p.filter(t => t.id !== tplId));
-    } catch {
-      alert("Error al eliminar");
-    }
+    const ok = await sb.remove("diet_templates", "id", tplId);
+    if (!ok) return alert(sbErr("No se pudo eliminar la plantilla"));
+    setMyTemplates(p => p.filter(t => t.id !== tplId));
   };
 
   return (
@@ -7150,11 +7102,11 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
             <div style={{ fontSize: 13, color: t.text, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.pdf_name || "dieta.pdf"}</div>
             {d.pdf_uploaded_at && (
               <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
-                Subido el {new Date(d.pdf_uploaded_at).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" })}
+                Subido el {fmtDateEs(String(d.pdf_uploaded_at).slice(0, 10))}
               </div>
             )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
-              <a href={d.pdf_url} target="_blank" rel="noopener noreferrer"
+              <a href={safeHttpsUrl(d.pdf_url) || "#"} target="_blank" rel="noopener noreferrer"
                 style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 10, padding: "10px", fontSize: 12, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
                 Ver PDF
               </a>
@@ -7203,7 +7155,7 @@ const FoodSelector = ({ foods, onAdd, accentColor, nextLetter }) => {
   return (
     <div style={{ background: "rgba(255,255,255,0.03)", border: `1.5px dashed ${t.border}`, borderRadius: 10, padding: 10, marginTop: 4 }}>
       <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.04em", marginBottom: 8 }}>+ AÑADIR OPCIÓN {nextLetter}</div>
-      <select value={selectedName} onChange={e => setSelectedName(e.target.value)}
+      <select aria-label="Elige un alimento" value={selectedName} onChange={e => setSelectedName(e.target.value)}
         style={{ ...si, width: "100%", boxSizing: "border-box", marginBottom: 8, color: selectedName ? t.text : t.textDim }}>
         <option value="">Elige un alimento...</option>
         {foods.map(f => <option key={f.name} value={f.name}>{f.emoji} {f.name}</option>)}
@@ -7212,14 +7164,14 @@ const FoodSelector = ({ foods, onAdd, accentColor, nextLetter }) => {
         <>
           <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 8 }}>
             <button onClick={() => setGrams(g => Math.max(0, (+g) - 5))}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 36, height: 36, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
+              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
               −
             </button>
             <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 16px", minWidth: 80, textAlign: "center" }}>
               <div style={{ fontSize: 16, fontWeight: 900, color: accentColor, letterSpacing: "-0.02em" }}>{grams}<span style={{ fontSize: 11, color: t.textSub, fontWeight: 700, marginLeft: 2 }}>g</span></div>
             </div>
             <button onClick={() => setGrams(g => (+g) + 5)}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 36, height: 36, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
+              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
               +
             </button>
           </div>
@@ -7259,7 +7211,7 @@ const AddComponentSelector = ({ foods, onAdd, accentColor }) => {
 
   return (
     <div style={{ background: "rgba(255,255,255,0.03)", border: `1.5px dashed ${t.border}`, borderRadius: 8, padding: 10, marginTop: 6 }}>
-      <select value={selectedName} onChange={e => setSelectedName(e.target.value)} autoFocus
+      <select aria-label="Elige un alimento" value={selectedName} onChange={e => setSelectedName(e.target.value)} autoFocus
         style={{ ...si, width: "100%", boxSizing: "border-box", marginBottom: 8 }}>
         <option value="">Elige un alimento...</option>
         {foods.map(f => <option key={f.name} value={f.name}>{f.emoji} {f.name}</option>)}
@@ -7287,40 +7239,50 @@ const AddComponentSelector = ({ foods, onAdd, accentColor }) => {
   );
 };
 
-const AWeightTab = ({ client, weights, db, setDb }) => {
+const AWeightTab = ({ client, weights: rawWeights, db, setDb }) => {
+  const weights = asArray(rawWeights);
   const [w, setW] = useState("");
-  const [d, setD] = useState(new Date().toISOString().slice(0,10));
+  const [d, setD] = useState(localToday());
   const add = async () => {
-    const wf=parseFloat(w); if(isNaN(wf)) return;
-    const wErr = validateWeight(wf);
+    if (!isValidDateStr(d)) return alert("Pon una fecha válida");
+    const wf=parseNum(w);
+    const wErr = validateWeight(wf, { required: true });
     if (wErr) { alert(wErr); return; }
     const res = await saveWeightEntry(client.id, d, wf);
     if (!res) return alert(sbErr("No se pudo guardar el peso"));
     setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:[...weights.filter(e=>e.date!==d),{date:d,weight:wf}].sort((a,b)=>(a.date||"").localeCompare(b.date||""))}}));
     setW("");
   };
-  const rm  = i => setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:p.weightHistory[client.id].filter((_,j)=>j!==i)}}));
+  const rmEntry = async (entry) => {
+    if (!confirm(`¿Borrar el registro de ${entry.weight} kg del ${fmtDateShort(entry.date)}?`)) return;
+    const ok = entry._sbId
+      ? await sb.remove("weight_entries", "id", entry._sbId)
+      : await sbRemoveWhere("weight_entries", `client_id=eq.${encodeURIComponent(client.id)}&date=eq.${encodeURIComponent(entry.date)}`);
+    if (!ok) return alert(sbErr("No se pudo borrar el registro"));
+    setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:(p.weightHistory[client.id]||[]).filter(e=>e.date!==entry.date)}}));
+  };
   return (
     <div style={{display:"flex",flexDirection:"column",gap:14}}>
       <Card accent><WeightChart data={weights}/></Card>
       <Card>
         <div style={{fontSize:11,color:t.textSub,fontWeight:700,letterSpacing:"0.06em",marginBottom:12}}>AÑADIR REGISTRO</div>
         <div style={{display:"flex",gap:8}}>
-          <input type="date" value={d} onChange={e=>setD(e.target.value)}
+          <input type="date" aria-label="Fecha del registro" value={d} onChange={e=>setD(e.target.value)}
             style={{flex:1,background:t.bgInput,border:`1.5px solid ${t.border}`,borderRadius:12,padding:"12px 14px",color:t.text,fontSize:13,fontFamily:"inherit",outline:"none"}}/>
-          <input type="number" step="0.1" value={w} onChange={e=>setW(e.target.value)} placeholder="kg"
+          <input type="number" inputMode="decimal" step="0.1" aria-label="Peso en kilos" value={w} onChange={e=>setW(e.target.value)} placeholder="kg"
             style={{width:80,background:t.bgInput,border:`1.5px solid ${t.border}`,borderRadius:12,padding:"12px 14px",color:t.text,fontSize:14,fontFamily:"inherit",outline:"none"}}/>
-          <Btn onClick={add} style={{paddingLeft:16,paddingRight:16}}><Icon n="plus" s={17}/></Btn>
+          <Btn onClick={add} aria-label="Añadir registro de peso" style={{paddingLeft:16,paddingRight:16}}><Icon n="plus" s={17}/></Btn>
         </div>
       </Card>
       <Card>
+        {weights.length === 0 && <div style={{ color: t.textSub, fontSize: 14, padding: "8px 0" }}>Sin registros de peso todavía.</div>}
         {[...weights].reverse().map((entry, i) => (
           <div key={`${entry.date}-${entry.weight}-${i}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 0",borderBottom:i<weights.length-1?`1px solid ${t.border}`:"none"}}>
             <span style={{fontSize:14,color:t.textSub}}>{entry.date}</span>
             <div style={{display:"flex",gap:14,alignItems:"center"}}>
               <span style={{fontSize:16,fontWeight:800,color:t.text}}>{entry.weight} <span style={{fontSize:12,color:t.textDim,fontWeight:400}}>kg</span></span>
-              <button onClick={() => setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: p.weightHistory[client.id].filter((e, idx) => !(e.date === entry.date && e.weight === entry.weight && idx === weights.length - 1 - i)) } }))}
-                style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,padding:4}}><Icon n="trash" s={14}/></button>
+              <button onClick={() => rmEntry(entry)} aria-label="Borrar registro de peso"
+                style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,minWidth:40,minHeight:40,display:"flex",alignItems:"center",justifyContent:"center"}}><Icon n="trash" s={14}/></button>
             </div>
           </div>
         ))}
@@ -7329,18 +7291,31 @@ const AWeightTab = ({ client, weights, db, setDb }) => {
   );
 };
 
-const ANotesTab = ({ client, notes, db, setDb }) => {
+const ANotesTab = ({ client, notes: rawNotes, db, setDb }) => {
+  const notes = asArray(rawNotes);
   const [text, setText] = useState("");
   const [type, setType] = useState("general");
   const add = async () => {
     if(!text.trim()) return;
-    const note = {date:new Date().toISOString().slice(0,10),note:text,type};
-    const res = await sb.insert("coach_notes", { client_id: client.id, note: text, type });
+    const note = {date:localToday(),note:text.trim(),type};
+    const res = await sb.insert("coach_notes", { client_id: client.id, note: text.trim(), type });
     if (!res) return alert(sbErr("No se pudo guardar la nota"));
+    if (res[0]?.id) note._sbId = res[0].id;
     setDb(p=>({...p,coachNotes:{...p.coachNotes,[client.id]:[note,...(p.coachNotes[client.id]||[])]}}));
     setText("");
   };
-  const rm  = i => setDb(p=>({...p,coachNotes:{...p.coachNotes,[client.id]:p.coachNotes[client.id].filter((_,j)=>j!==i)}}));
+  const rm = async (n, i) => {
+    if (!confirm("¿Borrar esta nota? La clienta dejará de verla.")) return;
+    if (n._sbId) {
+      const ok = await sb.remove("coach_notes", "id", n._sbId);
+      if (!ok) return alert(sbErr("No se pudo borrar la nota"));
+    } else {
+      // Nota antigua sin id local: borra por clienta + texto exacto
+      const ok = await sbRemoveWhere("coach_notes", `client_id=eq.${encodeURIComponent(client.id)}&note=eq.${encodeURIComponent(n.note)}`);
+      if (!ok) return alert(sbErr("No se pudo borrar la nota"));
+    }
+    setDb(p=>({...p,coachNotes:{...p.coachNotes,[client.id]:(p.coachNotes[client.id]||[]).filter((_,j)=>j!==i)}}));
+  };
   const types = [["general","General"],["progress","Progreso"],["injury","Lesión"],["nutrition","Nutrición"]];
   return (
     <div style={{display:"flex",flexDirection:"column",gap:12}}>
@@ -7354,11 +7329,12 @@ const ANotesTab = ({ client, notes, db, setDb }) => {
             </button>
           ))}
         </div>
-        <textarea value={text} onChange={e=>setText(e.target.value)} placeholder="Escribe aquí la nota de seguimiento..." rows={3}
+        <textarea value={text} onChange={e=>setText(e.target.value)} aria-label="Nueva nota de seguimiento" placeholder="Escribe aquí la nota de seguimiento..." rows={3}
           style={{width:"100%",background:t.bgInput,border:`1.5px solid ${t.border}`,borderRadius:12,padding:"12px 14px",color:t.text,fontSize:14,fontFamily:"inherit",outline:"none",resize:"vertical",boxSizing:"border-box",marginBottom:12}}
           onFocus={e=>e.target.style.borderColor=t.accent} onBlur={e=>e.target.style.borderColor=t.border}/>
         <Btn onClick={add} size="sm"><Icon n="plus" s={14}/> Añadir</Btn>
       </Card>
+      {notes.length === 0 && <Empty icon="notes" text="Sin notas todavía"/>}
       {notes.map((n,i)=>(
         <Card key={i}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
@@ -7367,7 +7343,7 @@ const ANotesTab = ({ client, notes, db, setDb }) => {
             </Pill>
             <div style={{display:"flex",gap:10,alignItems:"center"}}>
               <span style={{fontSize:12,color:t.textDim}}>{n.date}</span>
-              <button onClick={()=>rm(i)} style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,padding:4}}><Icon n="trash" s={14}/></button>
+              <button onClick={()=>rm(n,i)} aria-label="Borrar nota" style={{background:"none",border:"none",cursor:"pointer",color:t.textDim,minWidth:40,minHeight:40,display:"flex",alignItems:"center",justifyContent:"center"}}><Icon n="trash" s={14}/></button>
             </div>
           </div>
           <div style={{fontSize:14,color:t.text,lineHeight:1.6}}>{n.note}</div>
@@ -7379,15 +7355,20 @@ const ANotesTab = ({ client, notes, db, setDb }) => {
 
 const ANewClient = ({ db, setDb, onDone, prefilled }) => {
   const { currentUser, admins } = useApp();
+  const prefilledEmail = (() => {
+    const m = String(prefilled?.message || "").match(/Email:\s*(\S+)/i);
+    return m ? m[1] : "";
+  })();
   const [f, setF] = useState({
     name: prefilled?.name || "",
-    email: "",
+    email: prefilledEmail,
     password: "",
     captador_id: currentUser?.id || "",
     entrenador_id: currentUser?.id || "",
     service_type: "full",
   });
   const [copied, setCopied] = useState(false);
+  const [creating, setCreating] = useState(false);
   const fld = k => ({ value: f[k], onChange: v => setF(p=>({...p,[k]:v})) });
 
   const genPassword = () => {
@@ -7397,53 +7378,58 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     setCopied(false);
   };
 
-  const copyPassword = () => {
+  const copyPassword = async () => {
     if (!f.password) return;
-    navigator.clipboard?.writeText(f.password).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); });
+    if (await copyText(f.password)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    else alert("No se pudo copiar. Apunta la contraseña manualmente.");
   };
 
   const create = async () => {
-    if(!f.name||!f.email||!f.password) return alert("Nombre, usuario y contraseña son obligatorios");
+    if (creating) return;
+    if(!f.name.trim()||!f.email.trim()||!f.password) return alert("Nombre, usuario y contraseña son obligatorios");
     if (f.password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
     // Check for duplicate username
     const cleanEmail = f.email.trim();
     if (db.clients.some(c => c.email?.toLowerCase() === cleanEmail.toLowerCase())) {
       return alert("Ese correo ya tiene un usuario");
     }
+    setCreating(true);
     const dupAdmin = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
-    if (dupAdmin?.length) return alert("Ese correo ya tiene un usuario");
+    if (!dupAdmin) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
+    if (dupAdmin.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const dupClient = await sb.select("clients", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
-    if (dupClient?.length) return alert("Ese correo ya tiene un usuario");
+    if (!dupClient) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
+    if (dupClient.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const id="c"+Date.now(), uid="u"+Date.now();
-    const startDate = new Date().toISOString().slice(0,10);
-    const avatar = f.name.split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase();
+    const startDate = localToday();
+    const avatar = initialsOf(f.name);
     const res = await sb.upsert("clients", {
       id, user_id: uid, name: f.name.trim(), email: cleanEmail,
+      phone: prefilled?.phone || null,
       password: f.password, password_changed: false,
       status: "active", start_date: startDate, avatar,
       captador_id: f.captador_id || null,
       entrenador_id: f.entrenador_id || null,
       service_type: f.service_type || "full",
     });
-    if (!res) return alert(sbErr("No se pudo crear el cliente"));
+    setCreating(false);
+    if (!res) return alert(sbErr("No se pudo crear a la clienta"));
     setDb(p=>({
       ...p,
-      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name,email:cleanEmail,password:f.password,phone:"",age:0,height:0,goal:"",personalNotes:"",injuries:"",captador_id:f.captador_id,entrenador_id:f.entrenador_id,service_type:f.service_type}],
-      users:[...p.users,{id:uid,email:cleanEmail,password:f.password,role:"client",name:f.name,clientId:id}],
+      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name.trim(),email:cleanEmail,password:f.password,phone:prefilled?.phone||"",age:0,height:0,goal:"",personalNotes:"",injuries:"",captador_id:f.captador_id,entrenador_id:f.entrenador_id,service_type:f.service_type}],
+      users:[...p.users,{id:uid,email:cleanEmail,password:f.password,role:"client",name:f.name.trim(),clientId:id}],
       weightHistory:{ ...p.weightHistory, [id]: [] },
       coachNotes:{ ...p.coachNotes, [id]: [] },
     }));
     // If created from an access request, mark it accepted
     if (prefilled?.id) {
-      try {
-        await sb.upsert("access_requests", {
-          id: prefilled.id,
-          status: "accepted",
-          reviewed_by: currentUser?.id || null,
-          reviewed_at: new Date().toISOString(),
-          client_id: id,
-        });
-      } catch {}
+      const reqRes = await sb.patch("access_requests", `id=eq.${encodeURIComponent(prefilled.id)}`, {
+        status: "accepted",
+        reviewed_by: currentUser?.id || null,
+        reviewed_at: new Date().toISOString(),
+        client_id: id,
+      });
+      if (!reqRes) alert("Clienta creada, pero la solicitud no se pudo marcar como aceptada. Márcala a mano en Solicitudes.");
     }
     onDone();
   };
@@ -7469,7 +7455,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
           <div style={{color:t.textSub,fontSize:11,fontWeight:700,letterSpacing:"0.07em",marginBottom:7}}>CONTRASEÑA *</div>
           <div style={{display:"flex",gap:8}}>
             <div style={{position:"relative",flex:1}}>
-              <input value={f.password} onChange={e=>setF(p=>({...p,password:e.target.value}))}
+              <input value={f.password} aria-label="Contraseña de la clienta" onChange={e=>setF(p=>({...p,password:e.target.value}))}
                 style={{width:"100%",background:t.bgInput,border:`1.5px solid ${t.border}`,borderRadius:12,padding:"13px 16px",color:t.text,fontSize:15,fontFamily:"inherit",outline:"none",boxSizing:"border-box"}}
                 placeholder="Contraseña"/>
             </div>
@@ -7484,13 +7470,13 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
           </div>
           {f.password && (
             <div style={{fontSize:11,color:t.textDim,marginTop:6}}>
-              💡 Copia la contraseña antes de crear el cliente para enviársela.
+              💡 Copia la contraseña antes de crear la cuenta para enviársela.
             </div>
           )}
         </div>
 
         <div style={{fontSize:12,color:t.textSub,marginBottom:16,lineHeight:1.5}}>
-          El cliente completará el resto de su perfil cuando inicie sesión por primera vez.
+          La clienta completará el resto de su perfil cuando inicie sesión por primera vez.
         </div>
 
         {/* Servicio + asignación de admins */}
@@ -7512,7 +7498,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
 
           <div style={{ marginBottom: 12 }}>
             <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>👋 CAPTADOR (quien da de alta)</div>
-            <select value={f.captador_id || ""} onChange={e => setF(p => ({ ...p, captador_id: e.target.value }))}
+            <select aria-label="Captador" value={f.captador_id || ""} onChange={e => setF(p => ({ ...p, captador_id: e.target.value }))}
               style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", appearance: "none" }}>
               <option value="">— Sin asignar —</option>
               {(admins || []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -7521,7 +7507,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
 
           <div>
             <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>👨‍🏫 ENTRENADOR (quien hace dietas + rutinas)</div>
-            <select value={f.entrenador_id || ""} onChange={e => setF(p => ({ ...p, entrenador_id: e.target.value }))}
+            <select aria-label="Entrenador" value={f.entrenador_id || ""} onChange={e => setF(p => ({ ...p, entrenador_id: e.target.value }))}
               style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", appearance: "none" }}>
               <option value="">— Sin asignar —</option>
               {(admins || []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -7530,7 +7516,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
         </div>
 
         <div style={{display:"flex",gap:10}}>
-          <Btn onClick={create}><Icon n="plus" s={16}/> Crear Cliente</Btn>
+          <Btn onClick={create} disabled={creating}><Icon n="plus" s={16}/> {creating ? "Creando..." : "Crear clienta"}</Btn>
           <Btn onClick={onDone} variant="ghost">Cancelar</Btn>
         </div>
       </Card>
@@ -7565,12 +7551,12 @@ const QQ = ({ children }) => (
 );
 
 const QTA = ({ value, onChange, placeholder, rows = 3 }) => (
-  <textarea value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
+  <textarea aria-label={placeholder || "Tu respuesta"} value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
     style={{ width: "100%", boxSizing: "border-box", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "11px 13px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", resize: "vertical", marginBottom: 16, lineHeight: 1.5 }}/>
 );
 
 const QTI = ({ value, onChange, placeholder, type = "text" }) => (
-  <input value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} type={type}
+  <input aria-label={placeholder || "Tu respuesta"} value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} type={type}
     style={{ width: "100%", boxSizing: "border-box", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "11px 13px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", marginBottom: 16 }}/>
 );
 
@@ -7583,7 +7569,9 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const saved = JSON.parse(raw);
-        return { step: saved.step || 0, a: saved.a || {} };
+        const a = (saved.a && typeof saved.a === "object" && !Array.isArray(saved.a)) ? saved.a : {};
+        const step = Math.min(8, Math.max(0, parseInt(saved.step, 10) || 0));
+        return { step, a };
       }
     } catch {}
     return { step: 0, a: {} };
@@ -7599,6 +7587,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
   const [loadingRemote, setLoadingRemote] = useState(true);
 
   const set = (k, v) => setA(p => ({ ...p, [k]: v }));
+  const has = k => String(a[k] ?? "").trim().length > 0;
 
   // Fetch existing answers from Supabase on mount — if exists, merge with local
   useEffect(() => {
@@ -7637,7 +7626,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 1 — Objetivos
     {
       title: "Objetivos", icon: "🎯",
-      validate: () => a.objective && a.deadline,
+      validate: () => has("objective") && a.deadline,
       render: () => (
         <>
           <QQ>¿Cuál es tu objetivo principal?</QQ>
@@ -7650,7 +7639,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 2 — Hábitos diarios
     {
       title: "Hábitos diarios", icon: "⏰",
-      validate: () => a.wakeUp && a.bedTime && a.sleepHours && a.mealsPerDay && a.mealTimes,
+      validate: () => has("wakeUp") && has("bedTime") && a.sleepHours && a.mealsPerDay && has("mealTimes"),
       render: () => (
         <>
           <QQ>¿A qué hora te despiertas normalmente?</QQ>
@@ -7691,7 +7680,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 4 — Alimentación actual
     {
       title: "Alimentación actual", icon: "🍽️",
-      validate: () => a.typicalDay && a.snacking && (a.snacking === "no" || a.snackingWhat),
+      validate: () => has("typicalDay") && a.snacking && (a.snacking === "no" || has("snackingWhat")),
       render: () => (
         <>
           <QQ>Describe todo lo que comes en un día normal</QQ>
@@ -7710,7 +7699,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 5 — Preferencias
     {
       title: "Preferencias", icon: "❤️",
-      validate: () => a.foodsLike && a.foodsDislike && a.foodsExclude !== undefined,
+      validate: () => has("foodsLike") && has("foodsDislike") && has("foodsExclude"),
       render: () => (
         <>
           <QQ>¿Qué alimentos te gustan mucho?</QQ>
@@ -7764,11 +7753,11 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 8 — Contexto real
     {
       title: "Contexto real", icon: "💭",
-      validate: () => a.biggestProblem && a.failSituations,
+      validate: () => has("biggestProblem") && has("failSituations"),
       render: () => (
         <>
           <QQ>¿Cuál crees que es tu mayor problema con la alimentación?</QQ>
-          <QTA value={a.biggestProblem} onChange={v => set("biggestProblem", v)} placeholder="Sé sincero/a, esto nos ayuda a ayudarte..." rows={3}/>
+          <QTA value={a.biggestProblem} onChange={v => set("biggestProblem", v)} placeholder="Sé sincera, esto nos ayuda a ayudarte..." rows={3}/>
           <QQ>¿Qué situaciones te hacen fallar más?</QQ>
           <QTA value={a.failSituations} onChange={v => set("failSituations", v)} placeholder="Ej: fines de semana, cenas fuera, estrés, aburrimiento..." rows={3}/>
         </>
@@ -7777,10 +7766,10 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     // Section 9 — Compromiso
     {
       title: "Compromiso", icon: "🔥",
-      validate: () => a.commitment && a.finalNotes !== undefined,
+      validate: () => a.commitment && has("finalNotes"),
       render: () => (
         <>
-          <QQ>Del 1 al 10, ¿cómo de comprometido/a estás con el proceso?</QQ>
+          <QQ>Del 1 al 10, ¿cómo de comprometida estás con el proceso?</QQ>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6, marginBottom: 16 }}>
             {[1,2,3,4,5,6,7,8,9,10].map(n => (
               <button key={n} type="button" onClick={() => set("commitment", String(n))}
@@ -7917,7 +7906,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
 
   const save = async () => {
     if (!f.gender) return alert("Por favor indica si eres hombre o mujer");
-    if (!f.goal) return alert("Por favor indica tu objetivo");
+    if (!String(f.goal || "").trim()) return alert("Por favor indica tu objetivo");
     // Field validations
     const vErr = validateAll([
       validateAge(f.age),
@@ -7929,20 +7918,21 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
     if (newPass && newPass.length < 6) { setPassErr("Mínimo 6 caracteres"); return; }
     setPassErr("");
     setSaving(true);
-    const passwordChanged = !!newPass;
+    const passwordChanged = !!newPass || !!client.passwordChanged;
     const finalPassword = newPass || client.password;
-    const updated = { ...client, ...f, age: +f.age||0, height: +f.height||0, password: finalPassword, passwordChanged };
+    const updated = { ...client, ...f, goal: String(f.goal).trim(), age: parseNum(f.age)||0, height: parseNum(f.height)||0, password: finalPassword, passwordChanged };
     const res = await sb.upsert("clients", {
       id: client.id, user_id: client.userId, name: client.name, email: client.email || null,
-      phone: f.phone || null, age: +f.age || null, height_cm: +f.height || null,
+      phone: f.phone || null, age: parseNum(f.age) || null, height_cm: parseNum(f.height) || null,
       gender: f.gender,
-      goal: f.goal, personal_notes: f.personalNotes || null, injuries: f.injuries || null,
-      status: "active", start_date: client.startDate, avatar: client.avatar,
+      goal: String(f.goal).trim(), personal_notes: f.personalNotes || null, injuries: f.injuries || null,
+      status: client.status || "active", start_date: isValidDateStr(client.startDate) ? client.startDate : null, avatar: client.avatar,
       password: finalPassword,
       password_changed: passwordChanged,
     });
     setSaving(false);
     if (!res) return alert(sbErr("No se pudo guardar tu perfil"));
+    if (newPass) updateRemembered(client.email, newPass);
     setDb(p => ({
       ...p,
       clients: p.clients.map(c => c.id === client.id ? updated : c),
@@ -8065,20 +8055,26 @@ const getCalWeekRange = (date = new Date()) => {
   return `Lun ${fmtDay(mon)} – Dom ${fmtDay(sun)}`;
 };
 
+// Lunes de una clave "YYYY-WW" tal como la genera getCalWeekKey (no cambiar la
+// numeración: ya hay check-ins guardados con esas claves en la base de datos).
+const mondayOfWeekKey = (weekKey) => {
+  const [yearStr, weekStr] = String(weekKey || "").split("-");
+  const year = parseInt(yearStr, 10);
+  const week = parseInt(weekStr, 10);
+  if (!isFinite(year) || !isFinite(week)) return getMonday(new Date());
+  // Busca el lunes (desde finales de diciembre anterior) cuya clave coincide
+  let mon = getMonday(new Date(year - 1, 11, 22));
+  for (let i = 0; i < 60; i++) {
+    if (getCalWeekKey(mon) === `${year}-${String(week).padStart(2, "0")}`) return mon;
+    mon = new Date(mon); mon.setDate(mon.getDate() + 7);
+  }
+  return getMonday(new Date(year, 0, 1 + (week - 1) * 7));
+};
+
 // Check-in window: Saturday of week → Wednesday of next week (5 days)
 // Returns { open: bool, status: "before" | "open" | "closed", openDate: Date, closeDate: Date }
 const getCheckinWindow = (weekKey, now = new Date()) => {
-  // weekKey format: "YYYY-WW" — find the Monday of that week
-  const [yearStr, weekStr] = weekKey.split("-");
-  const year = parseInt(yearStr);
-  const week = parseInt(weekStr);
-  // Calculate Monday of that week
-  const startOfYear = new Date(year, 0, 1);
-  const dayOffset = startOfYear.getDay() === 0 ? 1 : 8 - startOfYear.getDay();
-  const firstMonday = new Date(year, 0, dayOffset === 1 ? 1 : dayOffset);
-  if (startOfYear.getDay() === 1) firstMonday.setDate(1);
-  const monday = new Date(firstMonday);
-  monday.setDate(firstMonday.getDate() + (week - 1) * 7);
+  const monday = mondayOfWeekKey(weekKey);
   // Saturday of that week (window opens)
   const saturday = new Date(monday);
   saturday.setDate(monday.getDate() + 5);
@@ -8104,7 +8100,7 @@ const SliderField = ({ label, value, onChange, min = 0, max = 100, step = 1, lef
       <span style={{ fontSize: 14, fontWeight: 700, color: t.text }}>{label}</span>
       <span style={{ fontSize: 18, fontWeight: 900, color: t.accent, letterSpacing: "-0.03em" }}>{value}<span style={{ fontSize: 12, color: t.textSub, fontWeight: 500 }}>{unit}</span></span>
     </div>
-    <input type="range" min={min} max={max} step={step} value={value}
+    <input type="range" aria-label={label} min={min} max={max} step={step} value={value ?? min}
       onChange={e => onChange(+e.target.value)}
       style={{ width: "100%", accentColor: t.accent, cursor: "pointer", height: 6 }}/>
     {(leftLabel || rightLabel) && (
@@ -8164,7 +8160,7 @@ const QuickField = ({ label, options, value, onChange, placeholder = "Escribe tu
         </button>
       </div>
       {showInput && (
-        <input value={isCustom || writing ? (value || "") : ""} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+        <input aria-label={label} value={isCustom || writing ? (value || "") : ""} onChange={e => onChange(e.target.value)} placeholder={placeholder}
           style={{ width: "100%", marginTop: 10, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 15px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}
           onFocus={e => e.target.style.borderColor = t.accent}
           onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8180,7 +8176,7 @@ const FormSection = ({ children }) => (
 const TextAnswer = ({ label, value, onChange, placeholder, rows = 3 }) => (
   <div style={{ marginBottom: 22 }}>
     <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>{label}</div>
-    <textarea value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
+    <textarea aria-label={label} value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
       style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", resize: "vertical", boxSizing: "border-box", lineHeight: 1.6 }}
       onFocus={e => e.target.style.borderColor = t.accent}
       onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8256,7 +8252,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     externalFactors: existing?.externalFactors || [],
     comment: existing?.comment || "",
     // Plantilla Control de Reporte (MUJERES)
-    date: er.date || new Date().toISOString().slice(0, 10),
+    date: er.date || localToday(),
     prevWeight: er.prevWeight ?? prevCheckinWeight,
     height: er.height || client.height || "",
     dietText: er.dietText || "",
@@ -8284,8 +8280,8 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     symptomDuration: er.symptomDuration || "",
   });
   const setSymptom = (k, v) => setForm(p => ({ ...p, symptoms: { ...p.symptoms, [k]: v } }));
-  const weightDiff = (form.weight !== "" && form.prevWeight !== "" && !isNaN(parseFloat(form.weight)) && !isNaN(parseFloat(form.prevWeight)))
-    ? Math.round((parseFloat(form.weight) - parseFloat(form.prevWeight)) * 10) / 10
+  const weightDiff = (form.weight !== "" && form.prevWeight !== "" && isFinite(parseNum(form.weight)) && isFinite(parseNum(form.prevWeight)))
+    ? Math.round((parseNum(form.weight) - parseNum(form.prevWeight)) * 10) / 10
     : "";
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -8299,9 +8295,10 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
   const set = (k, v) => setForm(p => ({ ...p, [k]: v }));
 
   // Compress image to max 800px, 75% JPEG quality
-  const compressImage = (file) => new Promise((resolve) => {
+  const compressImage = (file) => new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("No se pudo leer la foto. Prueba con otra imagen (JPG o PNG).")); };
     img.onload = () => {
       const MAX = 800;
       let w = img.width, h = img.height;
@@ -8312,19 +8309,27 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       const canvas = document.createElement("canvas");
       canvas.width = w; canvas.height = h;
       canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-      canvas.toBlob(blob => { URL.revokeObjectURL(url); resolve(blob); }, "image/jpeg", 0.75);
+      canvas.toBlob(blob => { URL.revokeObjectURL(url); blob ? resolve(blob) : reject(new Error("No se pudo procesar la foto.")); }, "image/jpeg", 0.75);
     };
     img.src = url;
   });
 
   const handlePhoto = (pose) => async (e) => {
     const file = e.target.files[0];
+    e.target.value = "";
     if (!file) return;
-    const compressed = await compressImage(file);
-    const reader = new FileReader();
-    reader.onload = ev => setPhotos(p => ({ ...p, [pose]: ev.target.result }));
-    reader.readAsDataURL(compressed);
-    setPhotoFiles(p => ({ ...p, [pose]: compressed }));
+    if (!String(file.type || "").startsWith("image/")) { setSaveError("Ese archivo no es una foto. Elige una imagen."); return; }
+    if (file.size > 25 * 1024 * 1024) { setSaveError("La foto pesa más de 25 MB. Elige una más ligera."); return; }
+    try {
+      const compressed = await compressImage(file);
+      const reader = new FileReader();
+      reader.onload = ev => setPhotos(p => ({ ...p, [pose]: ev.target.result }));
+      reader.readAsDataURL(compressed);
+      setPhotoFiles(p => ({ ...p, [pose]: compressed }));
+      setSaveError("");
+    } catch (err) {
+      setSaveError(err?.message || "No se pudo procesar la foto.");
+    }
   };
 
   const uploadPhoto = async (blob, clientId, weekNum, pose, onProgress) => {
@@ -8341,10 +8346,6 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
           body: blob,
         }, 60000);
         if (res.ok) {
-          if (attempt > 1) {
-            // Log recovery for stats
-            logError("photo.upload_recovered", `Succeeded on attempt ${attempt}/${MAX_ATTEMPTS}`, `pose=${pose} week=${weekNum}`, "");
-          }
           return `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
         }
         const errText = await res.text();
@@ -8372,20 +8373,24 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       setSaveError("Faltan fotos: sube frente, perfil y espalda para guardar el reporte.");
       return;
     }
-    // Validate weight if provided
+    // Validate numeric fields if provided
     if (form.weight) {
       const wErr = validateWeight(form.weight);
       if (wErr) { setSaveError(wErr); return; }
     }
+    if (form.prevWeight !== "" && validateWeight(form.prevWeight)) { setSaveError("El peso de la semana pasada no es válido"); return; }
+    if (form.height !== "" && validateHeight(form.height)) { setSaveError("La estatura no es válida (en cm)"); return; }
+    if (form.sleepHours !== "" && (!isFinite(parseNum(form.sleepHours)) || parseNum(form.sleepHours) < 0 || parseNum(form.sleepHours) > 24)) { setSaveError("Las horas dormidas deben estar entre 0 y 24"); return; }
+    if (form.date && !isValidDateStr(form.date)) { setSaveError("La fecha no es válida"); return; }
     setSaving(true);
     setSaveError("");
     setUploadProgress("");
 
     const report = {
       date: form.date || "",
-      prevWeight: form.prevWeight === "" ? "" : parseFloat(form.prevWeight),
+      prevWeight: form.prevWeight === "" ? "" : parseNum(form.prevWeight),
       weightDiff,
-      height: form.height === "" ? "" : parseFloat(form.height),
+      height: form.height === "" ? "" : parseNum(form.height),
       dietText: form.dietText || "",
       foodsChange: form.foodsChange || "",
       appetite: form.hunger || "",
@@ -8396,7 +8401,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       trainingRecovery: form.trainingRecovery || "",
       performanceText: form.performanceText || "",
       performanceChange: form.performanceChange || "",
-      sleepHours: form.sleepHours === "" ? "" : parseFloat(form.sleepHours),
+      sleepHours: form.sleepHours === "" ? "" : parseNum(form.sleepHours),
       dailyRecovery: form.dailyRecovery || "",
       stress: form.stress || "",
       cardioDuration: form.cardioDuration || "",
@@ -8431,12 +8436,12 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       const sbData = {
         client_id: client.id,
         week_number: weekNum,
-        weight_kg: form.weight ? parseFloat(form.weight) : null,
-        diet_compliance: form.dietCompliance || 0,
-        training_compliance: form.trainingCompliance || 0,
-        cardio_compliance: form.cardioCompliance || 0,
+        weight_kg: form.weight ? parseNum(form.weight) : null,
+        diet_compliance: form.dietCompliance ?? 0,
+        training_compliance: form.trainingCompliance ?? 0,
+        cardio_compliance: form.cardioCompliance ?? 0,
         hunger: form.hunger || null,
-        energy: form.energy || 5,
+        energy: form.energy ?? 5,
         sleep_quality: form.dailyRecovery || form.sleep || null,
         training_feel: form.performanceChange || form.trainingFeel || null,
         discomfort: form.discomfort || null,
@@ -8484,9 +8489,9 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       }
 
       // Sync weight
-      if (form.weight && !isNaN(parseFloat(form.weight))) {
-        const w = parseFloat(form.weight);
-        const today = new Date().toISOString().slice(0, 10);
+      if (form.weight && isFinite(parseNum(form.weight))) {
+        const w = parseNum(form.weight);
+        const today = localToday();
         setDb(p => ({
           ...p,
           weightHistory: {
@@ -8495,12 +8500,8 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
               .sort((a, b) => a.date.localeCompare(b.date)),
           }
         }));
-        await saveWeightEntry(client.id, today, w);
-      }
-
-      // Backup local (foto)
-      if (window?.storage?.set) {
-        try { await window.storage.set(ciKey(client.id, weekNum), JSON.stringify(checkin)); } catch {}
+        const wRes = await saveWeightEntry(client.id, today, w);
+        if (!wRes) alert("Reporte guardado, pero el peso no se pudo guardar en tu historial de peso.");
       }
 
       // If some photos failed, warn the user but don't block success
@@ -8526,7 +8527,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       <div style={{ marginBottom: 22 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Peso actual</div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <input type="number" step="0.1" value={form.weight} onChange={e => set("weight", e.target.value)} placeholder="ej: 65.5"
+          <input type="number" inputMode="decimal" aria-label="Peso actual en kilos" step="0.1" value={form.weight} onChange={e => set("weight", e.target.value)} placeholder="ej: 65.5"
             style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8536,7 +8537,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       <div style={{ marginBottom: 22 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Peso semana pasada</div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <input type="number" step="0.1" value={form.prevWeight} onChange={e => set("prevWeight", e.target.value)} placeholder="ej: 66.0"
+          <input type="number" inputMode="decimal" aria-label="Peso semana pasada en kilos" step="0.1" value={form.prevWeight} onChange={e => set("prevWeight", e.target.value)} placeholder="ej: 66.0"
             style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8551,7 +8552,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       <div style={{ marginBottom: 22 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Estatura</div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <input type="number" step="1" value={form.height} onChange={e => set("height", e.target.value)} placeholder="ej: 165"
+          <input type="number" inputMode="numeric" aria-label="Estatura en centímetros" step="1" value={form.height} onChange={e => set("height", e.target.value)} placeholder="ej: 165"
             style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8580,7 +8581,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       <div style={{ marginBottom: 22 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Horas dormidas</div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <input type="number" step="0.1" value={form.sleepHours} onChange={e => set("sleepHours", e.target.value)} placeholder="ej: 7.5"
+          <input type="number" inputMode="decimal" aria-label="Horas dormidas" step="0.1" value={form.sleepHours} onChange={e => set("sleepHours", e.target.value)} placeholder="ej: 7.5"
             style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}/>
@@ -8621,14 +8622,14 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
                     </div>
                 }
                 {photos[pose] && (
-                  <button onClick={e => { e.preventDefault(); setPhotos(p => ({...p,[pose]:null})); setPhotoFiles(p => ({...p,[pose]:null})); }}
-                    style={{ position: "absolute", top: 4, right: 4, background: "rgba(0,0,0,0.7)", border: "none", borderRadius: "50%", width: 24, height: 24, cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <button onClick={e => { e.preventDefault(); setPhotos(p => ({...p,[pose]:null})); setPhotoFiles(p => ({...p,[pose]:null})); }} aria-label={`Quitar foto de ${label}`}
+                    style={{ position: "absolute", top: 4, right: 4, background: "rgba(0,0,0,0.7)", border: "none", borderRadius: "50%", width: 40, height: 40, cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>
                     <Icon n="x" s={11}/>
                   </button>
                 )}
               </div>
               <div style={{ fontSize: 10, color: t.textSub, textAlign: "center", marginTop: 4, fontWeight: 600 }}>{label}</div>
-              <input type="file" accept="image/*" onChange={handlePhoto(pose)} style={{ display: "none" }}/>
+              <input type="file" accept="image/*" aria-label={`Subir foto: ${label}`} onChange={handlePhoto(pose)} style={{ display: "none" }}/>
             </label>
           ))}
         </div>
@@ -8673,7 +8674,7 @@ const CheckInSummary = ({ checkin, weekNum }) => {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
         {[["Dieta", checkin.dietCompliance], ["Entreno", checkin.trainingCompliance], ["Cardio", checkin.cardioCompliance]].map(([l, v]) => (
           <div key={l} style={{ background: t.bgElevated, borderRadius: 10, padding: "10px 8px", textAlign: "center" }}>
-            <div style={{ fontSize: 17, fontWeight: 900, color: cc(v) }}>{v}%</div>
+            <div style={{ fontSize: 17, fontWeight: 900, color: cc(v) }}>{isFinite(parseNum(v)) ? `${parseNum(v)}%` : "—"}</div>
             <div style={{ fontSize: 10, color: t.textSub, marginTop: 2, fontWeight: 600 }}>{l}</div>
           </div>
         ))}
@@ -8689,7 +8690,7 @@ const CheckInSummary = ({ checkin, weekNum }) => {
         )}
         <div style={{ background: t.bgElevated, borderRadius: 10, padding: "12px 14px" }}>
           <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, marginBottom: 5, letterSpacing: "0.06em" }}>ENERGÍA</div>
-          <div style={{ fontSize: 20, fontWeight: 900, color: t.accent }}>{checkin.energy}<span style={{ fontSize: 11, color: t.textDim, fontWeight: 400 }}>/10</span></div>
+          <div style={{ fontSize: 20, fontWeight: 900, color: t.accent }}>{checkin.energy ?? "—"}<span style={{ fontSize: 11, color: t.textDim, fontWeight: 400 }}>/10</span></div>
         </div>
       </div>
 
@@ -8750,18 +8751,19 @@ const CTracking = ({ client, db, setDb }) => {
   const [loading, setLoading] = useState(true);
   const [editingWeek, setEditingWeek] = useState(null);
   const [showAll, setShowAll] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       const loaded = {};
+      let failed = false;
       try {
-        const rows = await sb.select("checkins", `?client_id=eq.${client.id}&order=week_number`);
-        (rows || []).forEach(r => {
-          loaded[r.week_number] = mapCheckinRow(r);
-        });
-      } catch {}
-      if (!cancelled) { setCheckins(loaded); setLoading(false); }
+        const rows = await sb.select("checkins", `?client_id=eq.${encodeURIComponent(client.id)}&order=week_number`);
+        if (!rows) failed = true;
+        else rows.forEach(r => { if (r.week_number) loaded[r.week_number] = mapCheckinRow(r); });
+      } catch { failed = true; }
+      if (!cancelled) { setCheckins(loaded); setLoadError(failed); setLoading(false); }
     };
     load();
     return () => { cancelled = true; };
@@ -8785,6 +8787,14 @@ const CTracking = ({ client, db, setDb }) => {
     <div style={{ textAlign: "center", padding: "40px 0" }}>
       <div style={{ color: t.textSub, fontSize: 14, animation: "pulse 1.5s infinite" }}>Cargando seguimiento...</div>
     </div>
+  );
+
+  if (loadError) return (
+    <Card style={{ textAlign: "center", padding: "32px 20px" }}>
+      <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 6 }}>No se pudo cargar tu seguimiento</div>
+      <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 16 }}>Para no sobrescribir un reporte ya guardado, recarga la app antes de rellenar uno nuevo.</div>
+      <Btn onClick={() => window.location.reload()}>Recargar</Btn>
+    </Card>
   );
 
   const thisWeekDone = !!checkins[thisWeekKey];
@@ -8872,10 +8882,10 @@ const CTracking = ({ client, db, setDb }) => {
             </button>
             <div>
               <div style={{ fontSize: 13, fontWeight: 800, color: t.text }}>Check-in</div>
-              <div style={{ fontSize: 11, color: t.textSub }}>{getCalWeekRange(new Date())}</div>
+              <div style={{ fontSize: 11, color: t.textSub }}>{selectedWeek === thisWeekKey ? getCalWeekRange(new Date()) : getCalWeekRange(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))}</div>
             </div>
           </div>
-          <CheckInForm client={client} weekNum={selectedWeek} db={db} setDb={setDb} onSaved={c => handleSaved(selectedWeek, c)}/>
+          <CheckInForm key={selectedWeek} client={client} weekNum={selectedWeek} db={db} setDb={setDb} onSaved={c => handleSaved(selectedWeek, c)}/>
         </Card>
       )}
 
@@ -8888,14 +8898,7 @@ const CTracking = ({ client, db, setDb }) => {
         const isOpen = openWeek === weekKey;
         const done = !!checkins[weekKey];
         const isThisWeek = weekKey === thisWeekKey;
-        const weekDate = (() => {
-          try {
-            const [year, week] = weekKey.split("-").map(Number);
-            const jan1 = new Date(year, 0, 1);
-            const d = new Date(jan1.getTime() + (week - 1) * 7 * 24 * 60 * 60 * 1000);
-            return getMonday(d);
-          } catch { return new Date(); }
-        })();
+        const weekDate = mondayOfWeekKey(weekKey);
         const range = getCalWeekRange(weekDate);
         const seqNum = weekNumMap[weekKey];
         const weekLabel = seqNum ? `Semana ${seqNum} · ${range}` : range;
@@ -8930,7 +8933,7 @@ const CTracking = ({ client, db, setDb }) => {
                       </div>
                     </>
                   : (isThisWeek || editingWeek === weekKey || selectedWeek === weekKey)
-                    ? <CheckInForm client={client} weekNum={weekKey} db={db} setDb={setDb}
+                    ? <CheckInForm key={weekKey} client={client} weekNum={weekKey} db={db} setDb={setDb}
                         existing={checkins[weekKey]}
                         onSaved={c => handleSaved(weekKey, c)}/>
                     : <div style={{ textAlign: "center", padding: "20px 0", color: t.textSub, fontSize: 13 }}>No hay check-in para esta semana.</div>
@@ -8969,23 +8972,17 @@ const ATrackingTab = ({ client }) => {
         <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>
           {completed.length} check-in{completed.length !== 1 ? "s" : ""} completado{completed.length !== 1 ? "s" : ""}
         </div>
-        <button onClick={loadFromSupabase} disabled={syncing}
+        <button onClick={() => loadFromSupabase()} disabled={syncing} aria-label="Actualizar datos"
           style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 12px", color: syncing ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: syncing ? "default" : "pointer", fontFamily: "inherit", display: "flex", alignItems: "center", gap: 5 }}>
           {syncing ? "↻ Cargando..." : "↻ Actualizar"}
         </button>
       </div>
 
-      {completed.length === 0 && <Empty icon="lightning" text="El cliente aún no ha completado ningún check-in"/>}
+      {completed.length === 0 && <Empty icon="lightning" text="La clienta aún no ha completado ningún check-in"/>}
 
       {completedDesc.map(([weekNum, ci]) => {
         const seqNum = weekNumMap[weekNum];
-        const weekDate = (() => {
-          try {
-            const [year, week] = weekNum.split("-").map(Number);
-            const jan1 = new Date(year, 0, 1);
-            return getMonday(new Date(jan1.getTime() + (week - 1) * 7 * 24 * 60 * 60 * 1000));
-          } catch { return new Date(); }
-        })();
+        const weekDate = mondayOfWeekKey(weekNum);
         const range = weekNum.includes("-") ? getCalWeekRange(weekDate) : `Semana ${weekNum}`;
         const title = seqNum ? `Semana ${seqNum}` : range;
         return (
@@ -9022,7 +9019,7 @@ const ATrackingTab = ({ client }) => {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 7, marginBottom: 12 }}>
             {[["Dieta", ci.dietCompliance], ["Entreno", ci.trainingCompliance], ["Cardio", ci.cardioCompliance]].map(([l, v]) => (
               <div key={l} style={{ background: t.bgElevated, borderRadius: 9, padding: "9px 6px", textAlign: "center" }}>
-                <div style={{ fontSize: 15, fontWeight: 900, color: cc(v) }}>{v}%</div>
+                <div style={{ fontSize: 15, fontWeight: 900, color: cc(v) }}>{isFinite(parseNum(v)) ? `${parseNum(v)}%` : "—"}</div>
                 <div style={{ fontSize: 10, color: t.textSub, marginTop: 1 }}>{l}</div>
               </div>
             ))}
@@ -9129,7 +9126,7 @@ export default function App() {
       vp.name = "viewport";
       document.head.appendChild(vp);
     }
-    vp.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+    vp.content = "width=device-width, initial-scale=1, viewport-fit=cover";
 
     // Also prevent automatic iOS zoom when focusing inputs (requires font-size ≥ 16px on inputs)
     const style = document.createElement("style");
@@ -9163,7 +9160,7 @@ export default function App() {
     } catch {}
   }, []);
 
-  const loadFromSupabase = useCallback(async () => {
+  const loadFromSupabase = useCallback(async (asUser = null) => {
     setSyncing(true);
     setLoadError(false);
     try {
@@ -9175,36 +9172,41 @@ export default function App() {
         sb.select("checkins", "?select=*&order=week_number.desc"),
         sb.select("client_subscriptions", "?select=*"),
       ]);
-      if (clients === null && subscriptions === null) throw new Error(sbErr("No se pudo cargar la base de datos"));
+      if (!Array.isArray(clients)) throw new Error(sbErr("No se pudo cargar la base de datos"));
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
       if (Array.isArray(subscriptions)) setSubscriptions(subscriptions);
       await loadCustomFoods();
       await loadCustomExercises();
       await loadAdmins();
-      // Check renewal notifications (only run if currentUser is admin)
-      if (currentUser && (currentUser.role === "admin" || currentUser.role === "superadmin")) {
+      // Check renewal notifications (only for admins; asUser = recién logueado)
+      const who = asUser || currentUser;
+      if (who && (who.role === "admin" || who.role === "superadmin")) {
         await checkRenewalNotifications(subscriptions || [], clients || []);
       }
+      setSyncing(false);
+      return true;
     } catch (e) {
       console.error("Supabase load error:", e);
       setLoadError(true);
+      setSyncing(false);
+      return false;
     }
-    setSyncing(false);
   }, [loadCustomFoods, loadCustomExercises, loadAdmins, currentUser]);
 
   // Initial load on mount
   useEffect(() => {
     const init = async () => {
-      try {
-        await loadFromSupabase();
-      } catch {}
-      setAppReady(true);
+      const ok = await loadFromSupabase();
+      if (ok) setAppReady(true); // si falla, se queda la pantalla de error con Reintentar
     };
     init();
   }, []);
 
   const login = useCallback(async (rawEmail, password) => {
     const email = (rawEmail || "").trim();
+    if (!email || !password) return false;
+    // ilike usa % y _ como comodines: escápalos para que el usuario sea literal
+    const emailPattern = email.replace(/[%_\\]/g, "\\$&");
     // ── Brute force protection ──────────────────────────────────────────────
     try {
       const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
@@ -9228,12 +9230,12 @@ export default function App() {
       await sb.insert("login_attempts", { email, success: true });
       try { localStorage.setItem("gf_currentUser", JSON.stringify(localUser)); } catch {}
       setCurrentUser(localUser);
-      await loadFromSupabase();
+      await loadFromSupabase(localUser);
       return true;
     }
     // 2. Check admins table in Supabase
     try {
-      const admins = await sb.select("admins", `?email=ilike.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
+      const admins = await sb.select("admins", `?email=ilike.${encodeURIComponent(emailPattern)}&password=eq.${encodeURIComponent(password)}`);
       if (admins?.length) {
         const a = admins[0];
         const adminUser = { id: a.id, email: a.email, password: a.password, role: a.role, name: a.name, passwordChanged: a.password_changed || false };
@@ -9241,13 +9243,13 @@ export default function App() {
         await sb.insert("login_attempts", { email, success: true });
         try { localStorage.setItem("gf_currentUser", JSON.stringify(adminUser)); } catch {}
         setCurrentUser(adminUser);
-        await loadFromSupabase();
+        await loadFromSupabase(adminUser);
         return true;
       }
     } catch {}
     // 3. Check clients table directly in Supabase (fallback if not yet loaded)
     try {
-      const clients = await sb.select("clients", `?email=ilike.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
+      const clients = await sb.select("clients", `?email=ilike.${encodeURIComponent(emailPattern)}&password=eq.${encodeURIComponent(password)}`);
       if (clients?.length) {
         const c = clients[0];
         if (c.status && c.status !== "active") {
@@ -9262,7 +9264,7 @@ export default function App() {
         await sb.insert("login_attempts", { email, success: true });
         try { localStorage.setItem("gf_currentUser", JSON.stringify(clientUser)); } catch {}
         setCurrentUser(clientUser);
-        await loadFromSupabase();
+        await loadFromSupabase(clientUser);
         return true;
       }
     } catch {}
@@ -9272,13 +9274,19 @@ export default function App() {
   }, [db, loadFromSupabase]);
 
   const logout = useCallback(() => {
-    try { localStorage.removeItem("gf_currentUser"); } catch {}
-    try { localStorage.removeItem("gf_rememberMe"); } catch {}
+    try {
+      localStorage.removeItem("gf_currentUser");
+      localStorage.removeItem("gf_rememberMe");
+      // Borradores locales con datos de salud: no dejarlos en un dispositivo compartido
+      Object.keys(localStorage)
+        .filter(k => k.startsWith("gf_questionnaire_") || k.startsWith("checkin:"))
+        .forEach(k => localStorage.removeItem(k));
+    } catch {}
     setCurrentUser(null);
   }, []);
 
   // Show loading screen until app is ready
-  if (!appReady) return <LoadingScreen error={loadError} retry={() => { setAppReady(false); loadFromSupabase().then(() => setAppReady(true)); }}/>;
+  if (!appReady) return <LoadingScreen error={loadError} retry={async () => { const ok = await loadFromSupabase(); if (ok) setAppReady(true); }}/>;
 
   return (
     <ErrorBoundary>
