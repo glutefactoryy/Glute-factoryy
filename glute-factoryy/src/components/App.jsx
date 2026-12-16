@@ -81,8 +81,10 @@ const sb = {
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
+      const rows = await r.json();
+      if (Array.isArray(rows) && rows.length === 0) { sb.lastError = { table, status: 404, message: "No se guardó ningún registro" }; return null; }
       sb.lastError = null;
-      return await r.json();
+      return rows;
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async insert(table, data) {
@@ -93,8 +95,10 @@ const sb = {
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
+      const rows = await r.json();
+      if (Array.isArray(rows) && rows.length === 0) { sb.lastError = { table, status: 404, message: "No se guardó ningún registro" }; return null; }
       sb.lastError = null;
-      return await r.json();
+      return rows;
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async patch(table, query, data) {
@@ -117,9 +121,11 @@ const sb = {
   async remove(table, col, val) {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${col}=eq.${encodeURIComponent(val)}`, {
-        method: "DELETE", headers: SB_H,
+        method: "DELETE", headers: { ...SB_H, "Prefer": "return=representation" },
       });
       if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
+      const rows = await r.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length === 0) { sb.lastError = { table, status: 404, message: "No se encontró el registro a borrar" }; return false; }
       sb.lastError = null;
       return true;
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return false; }
@@ -1637,7 +1643,7 @@ const RoutineDayDetail = ({ day: rawDay, dayIndex, totalDays, onBack }) => { con
         </div>
         <div>
           <div style={{ fontSize: 19, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{day.name}</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>{exercises.length} ejercicios · Día {dayIndex + 1} de {totalDays}</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>{asArray(day.exercises).filter(Boolean).length} ejercicios · Día {dayIndex + 1} de {totalDays}</div>
         </div>
       </div>
     </div>
@@ -4796,12 +4802,13 @@ const AdminChat = () => {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState(false);
   const [sending, setSending] = useState(false);
   const bottomRef = useRef(null);
 
   const load = async () => {
-    const rows = await sb.select("admin_messages", "?order=created_at&limit=100");
-    if (rows) setMessages(rows);
+    const rows = await sb.select("admin_messages", "?order=created_at.desc&limit=100");
+    if (rows) setMessages([...rows].reverse()); else setLoadErr(true);
     setLoading(false);
   };
 
@@ -4833,7 +4840,8 @@ const AdminChat = () => {
       {/* Messages */}
       <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16 }}>
         {loading && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 20, animation: "pulse 1.5s infinite" }}>Cargando mensajes...</div>}
-        {!loading && messages.length === 0 && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>Sé la primera persona en escribir 👋</div>}
+        {!loading && loadErr && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>No se pudieron cargar los mensajes. <button onClick={load} style={{ color: t.accent, background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontWeight: 700 }}>Reintentar</button></div>}
+        {!loading && !loadErr && messages.length === 0 && <div style={{ textAlign: "center", color: t.textSub, fontSize: 14, padding: 40 }}>Sé la primera persona en escribir 👋</div>}
         {messages.map(m => {
           const isMe = m.admin_id === currentUser.id;
           return (
@@ -8840,13 +8848,13 @@ const CTracking = ({ client, db, setDb }) => {
       )}
 
       {/* Week selector — show when no week selected and current week not done AND window open */}
-      {!selectedWeek && !thisWeekDone && (thisWeekWin.open || (!lastWeekDone && lastWeekWin.open)) && (
+      {!selectedWeek && ((!thisWeekDone && thisWeekWin.open) || (!lastWeekDone && lastWeekWin.open)) && (
         <Card accent style={{ marginBottom: 16 }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>¿De qué semana es este check-in?</div>
           <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>Elige la semana que quieres registrar.</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {thisWeekWin.open && (
-              <button onClick={() => { setSelectedWeek(thisWeekKey); setOpenWeek(thisWeekKey); }}
+            {!thisWeekDone && thisWeekWin.open && (
+              <button onClick={() => setSelectedWeek(thisWeekKey)}
                 style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20 }}>📅</span>
                 <div>
@@ -8856,7 +8864,7 @@ const CTracking = ({ client, db, setDb }) => {
               </button>
             )}
             {!lastWeekDone && lastWeekWin.open && (
-              <button onClick={() => { setSelectedWeek(lastWeekKey); setOpenWeek(lastWeekKey); }}
+              <button onClick={() => setSelectedWeek(lastWeekKey)}
                 style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20 }}>📆</span>
                 <div>
@@ -8932,7 +8940,7 @@ const CTracking = ({ client, db, setDb }) => {
                         </Btn>
                       </div>
                     </>
-                  : (isThisWeek || editingWeek === weekKey || selectedWeek === weekKey)
+                  : (editingWeek === weekKey)
                     ? <CheckInForm key={weekKey} client={client} weekNum={weekKey} db={db} setDb={setDb}
                         existing={checkins[weekKey]}
                         onSaved={c => handleSaved(weekKey, c)}/>
@@ -9211,28 +9219,14 @@ export default function App() {
     try {
       const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
       const attempts = await sb.select("login_attempts",
-        `?email=eq.${encodeURIComponent(email)}&success=eq.false&created_at=gte.${since}`);
+        `?email=ilike.${encodeURIComponent(emailPattern)}&success=eq.false&created_at=gte.${since}`);
       if (attempts?.length >= 5) {
         return "blocked";
       }
     } catch {}
 
-    // 1. Check local users (already loaded from Supabase)
-    const localUser = db.users.find(u => (u.email || "").toLowerCase() === email.toLowerCase() && u.password === password);
-    if (localUser && localUser.role === "client") {
-      const lc = db.clients.find(c => c.id === localUser.clientId);
-      if (lc && lc.status && lc.status !== "active") {
-        try { await sb.insert("login_attempts", { email, success: false }); } catch {}
-        return "inactive";
-      }
-    }
-    if (localUser) {
-      await sb.insert("login_attempts", { email, success: true });
-      try { localStorage.setItem("gf_currentUser", JSON.stringify(localUser)); } catch {}
-      setCurrentUser(localUser);
-      await loadFromSupabase(localUser);
-      return true;
-    }
+    // 1. Siempre revalidar contra Supabase (sin atajo local: un usuario borrado
+    // o con la contraseña cambiada en otro dispositivo no debe poder entrar)
     // 2. Check admins table in Supabase
     try {
       const admins = await sb.select("admins", `?email=ilike.${encodeURIComponent(emailPattern)}&password=eq.${encodeURIComponent(password)}`);
