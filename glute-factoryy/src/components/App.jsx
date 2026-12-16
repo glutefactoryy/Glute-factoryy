@@ -37,54 +37,66 @@ const _sbDedup = (key, ttl = 800) => {
 };
 
 const sb = {
+  lastError: null,
+  _fail(table, status, text) {
+    let msg = text || "";
+    try { const j = JSON.parse(text); msg = j.message || j.hint || text; } catch {}
+    if (/duplicate key|already exists|unique/i.test(msg)) msg = "Ese correo ya tiene un usuario";
+    sb.lastError = { table, status, message: msg };
+    console.error(`Supabase error on ${table}:`, status, text);
+    return null;
+  },
   async select(table, q = "") {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${q}`, { headers: SB_H });
-      if (!r.ok) return [];
+      if (!r.ok) { sb._fail(table, r.status, await r.text()); return null; }
+      sb.lastError = null;
       return await r.json();
-    } catch { return []; }
+    } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async upsert(table, data, onConflict = "") {
+    const key = `upsert:${table}:${onConflict}:${JSON.stringify(data)}`;
+    if (_sbDedup(key)) return [{ ...data, _deduped: true }]; // ya guardado hace <800ms
     try {
-      const key = `upsert:${table}:${onConflict}:${JSON.stringify(data)}`;
-      if (_sbDedup(key)) { console.log("[sb] skipped duplicate upsert:", table); return null; }
       const qs = onConflict ? `?on_conflict=${onConflict}` : "";
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${qs}`, {
         method: "POST",
         headers: { ...SB_H, "Prefer": "resolution=merge-duplicates,return=representation" },
         body: JSON.stringify(data),
       });
-      if (!r.ok) {
-        const err = await r.text();
-        console.error(`Supabase upsert error on ${table}:`, r.status, err);
-        return null;
-      }
+      if (!r.ok) { _sbRecent.delete(key); return sb._fail(table, r.status, await r.text()); }
+      sb.lastError = null;
       return await r.json();
-    } catch (e) { console.error("Supabase upsert exception:", e); return null; }
+    } catch (e) { _sbRecent.delete(key); sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async insert(table, data) {
+    const key = `insert:${table}:${JSON.stringify(data)}`;
+    if (_sbDedup(key)) return [{ ...data, _deduped: true }];
     try {
-      const key = `insert:${table}:${JSON.stringify(data)}`;
-      if (_sbDedup(key)) { console.log("[sb] skipped duplicate insert:", table); return null; }
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}`, {
         method: "POST",
         headers: { ...SB_H, "Prefer": "return=representation" },
         body: JSON.stringify(data),
       });
-      if (!r.ok) return null;
+      if (!r.ok) { _sbRecent.delete(key); return sb._fail(table, r.status, await r.text()); }
+      sb.lastError = null;
       return await r.json();
-    } catch { return null; }
+    } catch (e) { _sbRecent.delete(key); sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async remove(table, col, val) {
     try {
-      const key = `remove:${table}:${col}:${val}`;
-      if (_sbDedup(key)) { console.log("[sb] skipped duplicate remove:", table); return; }
-      await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${col}=eq.${encodeURIComponent(val)}`, {
+      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${col}=eq.${encodeURIComponent(val)}`, {
         method: "DELETE", headers: SB_H,
       });
-    } catch {}
+      if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
+      sb.lastError = null;
+      return true;
+    } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return false; }
   },
 };
+// Mensaje de error visible para guardados fallidos
+const sbErr = (fallback = "No se pudo guardar. Inténtalo de nuevo.") =>
+  sb.lastError?.message ? `${fallback} (${sb.lastError.message})` : fallback;
 
 // ─── Notification helper ──────────────────────────────────────────────────────
 const sendNotification = async (adminId, type, title, body, linkType = null, linkId = null) => {
@@ -101,7 +113,7 @@ const notifyAllAdmins = async (exceptId, type, title, body, linkType = null, lin
     const admins = await sb.select("admins", "?select=id");
     if (!admins) return;
     await Promise.all(
-      admins.filter(a => a.id !== exceptId).map(a =>
+      (admins || []).filter(a => a.id !== exceptId).map(a =>
         sendNotification(a.id, type, title, body, linkType, linkId)
       )
     );
@@ -150,7 +162,7 @@ const logError = async (errorType, errorMessage, context = "", errorStack = "") 
     const admins = await sb.select("admins", "?select=id");
     if (!admins) return;
     const who = clientName ? `${clientName}` : `Un ${userRole}`;
-    await Promise.all(admins.map(a =>
+    await Promise.all((admins || []).map(a =>
       sendNotification(a.id, "error",
         `🐛 Error en la app`,
         `${who}: ${errorType} — ${String(errorMessage || "").slice(0, 100)}`,
@@ -404,7 +416,7 @@ const mapCheckinRow = r => {
 const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checkins }) => {
   const next = { ...prev };
 
-  if (clients?.length) {
+  if (Array.isArray(clients)) {
     const sbClients = clients.map(c => ({
       id: c.id, userId: c.user_id || c.id,
       name: c.name || "", email: c.email || "", phone: c.phone || "",
@@ -419,8 +431,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
       entrenador_id: c.entrenador_id || "",
       service_type: c.service_type || "full",
     }));
-    const ids = new Set(sbClients.map(c => c.id));
-    next.clients = [...prev.clients.filter(c => !ids.has(c.id)), ...sbClients];
+    next.clients = sbClients;
 
     // Also populate db.users so clients can login
     const sbUsers = sbClients
@@ -429,33 +440,31 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
         id: c.userId, email: c.email, password: c.password,
         role: "client", name: c.name, clientId: c.id,
       }));
-    const userIds = new Set(sbUsers.map(u => u.id));
-    const userEmails = new Set(sbUsers.map(u => u.email));
-    next.users = [
-      ...prev.users.filter(u => !userIds.has(u.id) && !userEmails.has(u.email)),
-      ...sbUsers,
-    ];
+    // Conserva solo usuarios admin ya en sesión; los clientes salen de Supabase
+    next.users = [...prev.users.filter(u => u.role === "admin" || u.role === "superadmin"), ...sbUsers];
   }
 
-  if (weights?.length) {
+  if (Array.isArray(weights)) {
     const wh = {};
     weights.forEach(w => {
       if (!wh[w.client_id]) wh[w.client_id] = [];
       wh[w.client_id].push({ date: w.date, weight: parseFloat(w.weight_kg), _sbId: w.id });
     });
-    Object.keys(wh).forEach(cid => { next.weightHistory[cid] = wh[cid].sort((a, b) => a.date.localeCompare(b.date)); });
+    Object.keys(wh).forEach(cid => { wh[cid].sort((a, b) => String(a.date).localeCompare(String(b.date))); });
+    next.weightHistory = wh;
   }
 
-  if (notes?.length) {
+  if (Array.isArray(notes)) {
     const cn = {};
     notes.forEach(n => {
       if (!cn[n.client_id]) cn[n.client_id] = [];
       cn[n.client_id].push({ date: (n.created_at || "").slice(0, 10), note: n.note, type: n.type || "general", _sbId: n.id });
     });
-    Object.keys(cn).forEach(cid => { next.coachNotes[cid] = cn[cid]; });
+    next.coachNotes = cn;
   }
 
-  if (clientData?.length) {
+  if (Array.isArray(clientData)) {
+    next.routines = {}; next.diets = {};
     clientData.forEach(cd => {
       if (cd.routine_json) next.routines[cd.client_id] = cd.routine_json;
       if (cd.diet_json)    next.diets[cd.client_id]    = cd.diet_json;
@@ -463,8 +472,8 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   }
 
   // Merge check-ins into db.checkins[clientId][weekNum]
-  if (checkins?.length) {
-    const ci = { ...(next.checkins || {}) };
+  if (Array.isArray(checkins)) {
+    const ci = {};
     checkins.forEach(r => {
       if (!ci[r.client_id]) ci[r.client_id] = {};
       ci[r.client_id][r.week_number] = mapCheckinRow(r);
@@ -557,56 +566,13 @@ const ID = {
 };
 
 const INITIAL_DB = {
-  users: [
-    { id: "admin-pol", email: "Pol", password: "12345", role: "superadmin", name: "Pol" },
-    { id: ID.u1, email: "carlos", password: "carlos123", role: "client", name: "Carlos Martínez", clientId: ID.c1 },
-  ],
-  clients: [
-    { id:ID.c1, userId:ID.u1, name:"Carlos Martínez", email:"carlos@mail.com", phone:"+34 612 345 678", age:28, height:178, goal:"Hipertrofia muscular", startDate:"2024-01-15", status:"active", avatar:"CM", personalNotes:"Trabaja en oficina, puede entrenar por las tardes.", injuries:"Leve molestia en hombro derecho. Evitar press militar pesado." },
-  ],
-  weightHistory: {
-    [ID.c1]: [{date:"2024-01-15",weight:75.2},{date:"2024-02-01",weight:76.0},{date:"2024-02-15",weight:76.8},{date:"2024-03-01",weight:77.5},{date:"2024-03-15",weight:78.1},{date:"2024-04-01",weight:78.9}],
-  },
-  routines: {
-    [ID.c1]: { name:"Hipertrofia – Upper/Lower Split", days:[
-      { id:"d1", name:"Lunes – Tren Superior A", coachTip:"Enfócate en la conexión mente-músculo en cada repetición. No busques el peso máximo hoy, busca la mejor ejecución. Descansa completo entre series para rendir al máximo.", exercises:[
-        {name:"Press Banca Plano",sets:4,reps:"8-10",rest:"2min",notes:"Técnica controlada"},
-        {name:"Remo con Barra",sets:4,reps:"8-10",rest:"2min",notes:""},
-        {name:"Press Inclinado Mancuernas",sets:3,reps:"10-12",rest:"90s",notes:""},
-        {name:"Jalón al Pecho",sets:3,reps:"10-12",rest:"90s",notes:"Agarre cerrado"},
-        {name:"Curl Bíceps Barra",sets:3,reps:"12",rest:"60s",notes:""},
-        {name:"Press Francés",sets:3,reps:"12",rest:"60s",notes:""},
-      ]},
-      { id:"d2", name:"Martes – Tren Inferior A", coachTip:"Calienta bien rodillas y caderas antes de empezar. En la sentadilla, asegúrate de que las rodillas sigan la dirección de los pies. Si sientes la zona lumbar, reduce el peso y avísame.", exercises:[
-        {name:"Sentadilla con Barra",sets:4,reps:"6-8",rest:"3min",notes:"Profundidad completa"},
-        {name:"Prensa de Piernas",sets:3,reps:"10-12",rest:"2min",notes:""},
-        {name:"Extensión de Cuádriceps",sets:3,reps:"12-15",rest:"90s",notes:""},
-        {name:"Curl Femoral Tumbado",sets:3,reps:"12-15",rest:"90s",notes:""},
-        {name:"Peso Muerto Rumano",sets:3,reps:"10-12",rest:"2min",notes:""},
-        {name:"Gemelo en Máquina",sets:4,reps:"15-20",rest:"60s",notes:""},
-      ]},
-      { id:"d3", name:"Jueves – Tren Superior B", coachTip:"Recuerda la molestia en el hombro derecho. Evita el press militar pesado y sustituye por press neutro si notas incomodidad. Las dominadas son el ejercicio clave de hoy — dales todo.", exercises:[
-        {name:"Press Militar",sets:4,reps:"8-10",rest:"2min",notes:"Cuidado hombro dcho."},
-        {name:"Dominadas",sets:4,reps:"Máx",rest:"2min",notes:"Con lastre si >10"},
-        {name:"Fondos en Paralelas",sets:3,reps:"10-12",rest:"90s",notes:""},
-        {name:"Elevaciones Laterales",sets:4,reps:"15",rest:"60s",notes:""},
-      ]},
-      { id:"d4", name:"Viernes – Tren Inferior B", coachTip:"El peso muerto es el rey de hoy. Activa el core antes de cada repetición y no redondees la espalda. Las búlgaras son duras — tómate el descanso completo entre series.", exercises:[
-        {name:"Peso Muerto Convencional",sets:4,reps:"5-6",rest:"3min",notes:""},
-        {name:"Sentadilla Búlgara",sets:3,reps:"10 c/l",rest:"2min",notes:""},
-        {name:"Gemelo de Pie",sets:4,reps:"15-20",rest:"60s",notes:""},
-      ]},
-    ]},
-  },
+  users: [],
+  clients: [],
+  weightHistory: {},
+  routines: {},
   diets: {},
-  coachNotes: {
-    [ID.c1]:[
-      {date:"2024-04-10",note:"Excelente semana. Superó el récord en press banca (100kg). Subir 2.5kg la próxima sesión.",type:"progress"},
-      {date:"2024-03-25",note:"Comentó molestia en hombro derecho. Reducir volumen press militar.",type:"injury"},
-      {date:"2024-03-10",note:"Check-in positivo. Buena adherencia a la dieta.",type:"nutrition"},
-    ],
-  },
-  checkins: {}, // populated from Supabase
+  coachNotes: {},
+  checkins: {},
 };
 
 // ─── CONTEXT ──────────────────────────────────────────────────────────────────
@@ -982,13 +948,14 @@ const Login = () => {
                   setReqErr("");
                   setReqSending(true);
                   try {
-                    await sb.insert("access_requests", {
+                    const reqRes = await sb.insert("access_requests", {
                       name: reqForm.name.trim(),
                       instagram: reqForm.instagram.trim().replace(/^@/, ""),
                       phone: reqForm.phone.trim(),
                       message: reqForm.message.trim() || null,
                       status: "pending",
                     });
+                    if (!reqRes) throw new Error(sbErr("No se pudo enviar la solicitud"));
                     // Notify all admins
                     await notifyAllAdmins(null, "request",
                       "📩 Nueva solicitud de acceso",
@@ -1055,13 +1022,14 @@ const ClientChat = ({ client, isAdmin }) => {
   const send = async () => {
     if (!text.trim()) return;
     setSending(true);
-    await sb.insert("client_messages", {
+    const msgRes = await sb.insert("client_messages", {
       client_id: clientId,
       sender_id: currentUser.id,
       sender_name: currentUser.name,
       sender_role: currentUser.role,
       message: text.trim(),
     });
+    if (!msgRes) { setSending(false); return alert(sbErr("No se pudo enviar el mensaje")); }
     // If client sends message, notify all admins
     if (!isAdmin) {
       await notifyAllAdmins(null, "chat",
@@ -1151,12 +1119,13 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
     if (newPass !== newPass2) { setErr("Las contraseñas no coinciden"); return; }
 
+    const res = await sb.upsert("clients", { id: client.id, user_id: client.userId, name: client.name, email: client.email || null, password: newPass, password_changed: true });
+    if (!res) { setErr(sbErr("No se pudo guardar la contraseña")); return; }
     setDb(p => ({
       ...p,
       clients: p.clients.map(c => c.id === client.id ? { ...c, password: newPass, passwordChanged: true } : c),
       users: p.users.map(u => u.clientId === client.id ? { ...u, password: newPass } : u),
     }));
-    await sb.upsert("clients", { id: client.id, user_id: client.userId, name: client.name, email: client.email, password: newPass, password_changed: true });
     setSaved(true);
     setTimeout(() => { setSaved(false); onDone(); }, 1500);
   };
@@ -1255,7 +1224,7 @@ const ClientApp = () => {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>
-              {tab === "home" && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Hola, {client.name.split(" ")[0]} 👋</div>}
+              {tab === "home" && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Hola, {(client.name || "").split(" ")[0]} 👋</div>}
               {tab === "routine"  && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Mi Rutina</div>}
               {tab === "diet"     && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Mi Dieta</div>}
               {tab === "weight"   && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Evolución</div>}
@@ -1783,10 +1752,10 @@ const CWeight = ({ client, weights, db, setDb }) => {
     const w = parseFloat(val); if (isNaN(w)) return;
     const date = new Date().toISOString().slice(0, 10);
     // Update local state
+    const res = await sb.insert("weight_entries", { client_id: client.id, date, weight_kg: w });
+    if (!res) return alert(sbErr("No se pudo guardar el peso"));
     setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: [...(p.weightHistory[client.id]||[]), { date, weight: w }] } }));
     setVal("");
-    // Sync to Supabase
-    await sb.insert("weight_entries", { client_id: client.id, date, weight_kg: w });
   };
 
   return (
@@ -1861,9 +1830,12 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
   const save = async () => {
     if (!name.trim() || !email.trim()) { setErr("Nombre y usuario son obligatorios"); return; }
     setErr("");
-    const updated = { ...currentUser, name, email, password: password || currentUser.password };
-    // Update in Supabase admins table
-    await sb.upsert("admins", { id: currentUser.id, name, email, password: password || currentUser.password, role: currentUser.role });
+    const cleanEmail = email.trim();
+    const dup = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (dup?.some(a => a.id !== currentUser.id)) { setErr("Ese correo ya tiene un usuario"); return; }
+    const updated = { ...currentUser, name: name.trim(), email: cleanEmail, password: password || currentUser.password };
+    const res = await sb.upsert("admins", { id: currentUser.id, name: name.trim(), email: cleanEmail, password: password || currentUser.password, role: currentUser.role });
+    if (!res) { setErr(sbErr("No se pudo guardar")); return; }
     // Update local state
     setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? updated : u) }));
     setCurrentUser(updated);
@@ -3225,7 +3197,7 @@ const AdminPaymentSettings = ({ onBack }) => {
 
 // ─── PaymentEditor — assign / manage a client subscription ───────────────────
 const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpdated }) => {
-  const { admins, loadAdmins, setDb } = useApp();
+  const { admins, loadAdmins, setDb, setSubscriptions } = useApp();
   const today = new Date().toISOString().slice(0, 10);
   // Local state for editable assignments — persisted on change
   const [assign, setAssign] = useState({
@@ -3285,16 +3257,19 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   const saveSubscription = async () => {
     setSaving(true);
     try {
-      await sb.upsert("client_subscriptions", {
+      const sub = {
         client_id: client.id,
         plan_type: form.plan_type,
         price: parseFloat(form.price) || 0,
-        start_date: form.start_date,
-        next_renewal_date: next_renewal,
+        start_date: form.start_date || null,
+        next_renewal_date: next_renewal || null,
         last_payment_date: form.last_payment_date || null,
         active: true,
         updated_at: new Date().toISOString(),
-      });
+      };
+      const res = await sb.upsert("client_subscriptions", sub);
+      if (!res) { alert(sbErr("No se pudo guardar la cuota")); setSaving(false); return; }
+      setSubscriptions(p => [...p.filter(x => x.client_id !== client.id), sub]);
       onClose();
     } catch (e) {
       alert("Error al guardar: " + (e?.message || ""));
@@ -3317,7 +3292,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       const split = computePaymentSplit(payAmount, isFirst, assign.captador_id, assign.entrenador_id);
 
       // Insert payment history with split percentages persisted (immutable history)
-      await sb.insert("payment_history", {
+      const payRes = await sb.insert("payment_history", {
         client_id: client.id,
         plan_type: form.plan_type,
         amount: payAmount,
@@ -3335,9 +3310,10 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         split_entrenador_pct: split.pctsUsed.entrenador_pct,
         created_by: currentUser?.id || null,
       });
+      if (!payRes) { alert(sbErr("No se pudo registrar el pago")); setSaving(false); return; }
 
       // Update subscription with new renewal
-      await sb.upsert("client_subscriptions", {
+      const subRes = await sb.upsert("client_subscriptions", {
         client_id: client.id,
         plan_type: form.plan_type,
         price: parseFloat(form.price) || 0,
@@ -3347,7 +3323,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         active: true,
         updated_at: new Date().toISOString(),
       });
-
+      if (!subRes) { alert(sbErr("Pago registrado, pero no se pudo actualizar la renovación")); setSaving(false); return; }
+      setSubscriptions(p => [...p.filter(x => x.client_id !== client.id), subRes[0] || { client_id: client.id, plan_type: form.plan_type, price: parseFloat(form.price) || 0, next_renewal_date: periodEnd, last_payment_date: form.last_payment_date, start_date: existingSub?.start_date || form.start_date, active: true }]);
       onClose();
     } catch (e) {
       alert("Error al registrar el pago: " + (e?.message || ""));
@@ -3358,7 +3335,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   const deletePayment = async (pay) => {
     if (!confirm(`¿Borrar el pago del ${fmtDate(pay.payment_date)} de ${pay.amount} €? La fecha de renovación no se recalcula sola.`)) return;
     try {
-      await sb.remove("payment_history", "id", pay.id);
+      const ok = await sb.remove("payment_history", "id", pay.id);
+      if (!ok) return alert(sbErr("No se pudo borrar el pago"));
       setHistory(h => h.filter(x => x.id !== pay.id));
     } catch { alert("Error al borrar el pago"); }
   };
@@ -3366,7 +3344,9 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   const cancelSub = async () => {
     if (!confirm(`¿Cancelar la suscripción de ${client.name}? El historial de pagos se conservará.`)) return;
     try {
-      await sb.remove("client_subscriptions", "client_id", client.id);
+      const ok = await sb.remove("client_subscriptions", "client_id", client.id);
+      if (!ok) return alert(sbErr("No se pudo cancelar"));
+      setSubscriptions(p => p.filter(x => x.client_id !== client.id));
       onClose();
     } catch (e) {
       alert("Error al cancelar");
@@ -3396,17 +3376,18 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
           entrenador_id: next.entrenador_id,
         } : c),
       }));
-      await sb.upsert("clients", {
+      const res = await sb.upsert("clients", {
         id: client.id,
         user_id: client.userId || client.id,
         name: client.name,
-        email: client.email,
+        email: client.email || null,
         service_type: next.service_type || "full",
         captador_id: next.captador_id || null,
         entrenador_id: next.entrenador_id || null,
       });
+      if (!res) alert(sbErr("No se pudo guardar la asignación"));
     } catch (e) {
-      console.error("[PaymentEditor] saveAssign error:", e);
+      alert(sbErr("No se pudo guardar la asignación"));
     }
     setSavingAssign(false);
   };
@@ -3634,12 +3615,13 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
 
   const updateStatus = async (id, status) => {
     try {
-      await sb.upsert("access_requests", {
+      const res = await sb.upsert("access_requests", {
         id,
         status,
         reviewed_by: currentUser?.id || null,
         reviewed_at: new Date().toISOString(),
       });
+      if (!res) return alert(sbErr("No se pudo actualizar la solicitud"));
       await load();
     } catch (e) {
       alert("Error al actualizar la solicitud");
@@ -4358,20 +4340,27 @@ const AdminManagement = ({ onBack }) => {
   }, []);
 
   const create = async () => {
-    if (!name || !email || !password) return alert("Todos los campos son obligatorios");
+    if (!name.trim() || !email.trim() || !password) return alert("Todos los campos son obligatorios");
+    const cleanEmail = email.trim();
+    if (admins.some(a => (a.email || "").toLowerCase() === cleanEmail.toLowerCase()))
+      return alert("Ese correo ya tiene un usuario");
     setCreating(true);
+    const existing = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (existing?.length) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const id = "admin-" + Date.now();
-    const newAdmin = { id, name, email, password, role: "admin", created_by: currentUser.id };
-    await sb.upsert("admins", newAdmin);
+    const newAdmin = { id, name: name.trim(), email: cleanEmail, password, role: "admin", created_by: currentUser.id };
+    const res = await sb.upsert("admins", newAdmin);
+    setCreating(false);
+    if (!res) return alert(sbErr("No se pudo crear el usuario"));
     setAdmins(p => [...p, newAdmin]);
     setName(""); setEmail(""); setPassword("");
-    setCreating(false);
   };
 
   const remove = async (id) => {
     if (id === currentUser.id) return alert("No puedes eliminarte a ti mismo");
     if (!confirm("¿Eliminar este administrador?")) return;
-    await sb.remove("admins", "id", id);
+    const ok = await sb.remove("admins", "id", id);
+    if (!ok) return alert(sbErr("No se pudo eliminar"));
     setAdmins(p => p.filter(a => a.id !== id));
   };
 
@@ -4408,7 +4397,7 @@ const AdminManagement = ({ onBack }) => {
       {loading ? <div style={{ color: t.textSub, fontSize: 14 }}>Cargando...</div> : admins.map(a => (
         <Card key={a.id} style={{ marginBottom: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <Av initials={a.name.split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase()} size={40}/>
+            <Av initials={(a.name || "?").split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase()} size={40}/>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 700, color: t.text }}>{a.name}</div>
               <div style={{ fontSize: 12, color: t.textSub }}>@{a.email}</div>
@@ -4424,7 +4413,8 @@ const AdminManagement = ({ onBack }) => {
                 <button onClick={async () => {
                   const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
                   const pwd = Array.from({length: 10}, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-                  await sb.upsert("admins", { id: a.id, name: a.name, email: a.email, password: pwd, role: a.role, password_changed: false });
+                  const res = await sb.upsert("admins", { id: a.id, name: a.name, email: a.email, password: pwd, role: a.role, password_changed: false });
+                  if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
                   setAdmins(p => p.map(x => x.id === a.id ? { ...x, password: pwd, password_changed: false } : x));
                   navigator.clipboard?.writeText(pwd);
                   alert(`Nueva contraseña: ${pwd}\n(Ya copiada al portapapeles)`);
@@ -4700,7 +4690,8 @@ const AdminOnboarding = ({ onDone }) => {
     if (newPass !== newPass2) { setErr("Las contraseñas no coinciden"); return; }
     setSaving(true);
     const updated = { ...currentUser, password: newPass, passwordChanged: true };
-    await sb.upsert("admins", { id: currentUser.id, name: currentUser.name, email: currentUser.email, password: newPass, role: currentUser.role, password_changed: true });
+    const res = await sb.upsert("admins", { id: currentUser.id, name: currentUser.name, email: currentUser.email, password: newPass, role: currentUser.role, password_changed: true });
+    if (!res) { setSaving(false); setErr(sbErr("No se pudo guardar la contraseña")); return; }
     setCurrentUser(updated);
     setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? updated : u) }));
     setSaving(false);
@@ -4762,7 +4753,7 @@ const AdminApp = () => {
   const needsOnboarding = currentUser?.role === "admin" && !currentUser?.passwordChanged && !onboarded;
   if (needsOnboarding) return <AdminOnboarding onDone={() => setOnboarded(true)}/>;
 
-  const filtered = db.clients.filter(c => c.name.toLowerCase().includes(q.toLowerCase()) || (c.email||"").toLowerCase().includes(q.toLowerCase()));
+  const filtered = db.clients.filter(c => (c.name || "").toLowerCase().includes(q.toLowerCase()) || (c.email||"").toLowerCase().includes(q.toLowerCase()));
   const sel = db.clients.find(c => c.id === selId);
 
   const del = async id => {
@@ -4780,7 +4771,8 @@ const AdminApp = () => {
       return next;
     });
     await sb.remove("client_data", "client_id", id);
-    await sb.remove("clients", "id", id);
+    const ok = await sb.remove("clients", "id", id);
+    if (!ok) { alert(sbErr("No se pudo eliminar el cliente")); return; }
     setView("list");
   };
 
@@ -5241,7 +5233,8 @@ const AQuestionnaireTab = ({ client }) => {
   const resetQuestionnaire = async () => {
     if (!confirm(`¿Eliminar el cuestionario de ${client.name}? El cliente podrá rellenarlo de nuevo desde su app.`)) return;
     try {
-      await sb.remove("client_questionnaires", "client_id", client.id);
+      const ok = await sb.remove("client_questionnaires", "client_id", client.id);
+      if (!ok) return alert(sbErr("No se pudo eliminar el cuestionario"));
       setData(null);
       alert("Cuestionario eliminado. El cliente verá el banner para rellenarlo de nuevo.");
     } catch (e) {
@@ -5353,11 +5346,12 @@ const AEditProfile = ({ client, db, setDb }) => {
       validatePhone(f.phone),
     ]);
     if (vErr) { alert(vErr); return; }
-    setDb(p=>({...p,clients:p.clients.map(c=>c.id===client.id?f:c)}));
-    setSaved(true); setTimeout(()=>setSaved(false),2000);
-    await sb.upsert("clients", {
+    const cleanEmail = (f.email || "").trim() || null;
+    if (cleanEmail && db.clients.some(c => c.id !== client.id && c.email?.toLowerCase() === cleanEmail.toLowerCase()))
+      return alert("Ese correo ya tiene un usuario");
+    const res = await sb.upsert("clients", {
       id: f.id, user_id: f.userId || f.id,
-      name: f.name, email: f.email, phone: f.phone,
+      name: f.name, email: cleanEmail, phone: f.phone || null,
       age: f.age ? parseInt(f.age) : null,
       height_cm: f.height ? parseInt(f.height) : null,
       gender: f.gender || null,
@@ -5368,21 +5362,24 @@ const AEditProfile = ({ client, db, setDb }) => {
       entrenador_id: f.entrenador_id || null,
       service_type: f.service_type || "full",
     });
+    if (!res) return alert(sbErr("No se pudo guardar"));
+    setDb(p=>({...p,clients:p.clients.map(c=>c.id===client.id?{...f,email:cleanEmail||""}:c)}));
+    setSaved(true); setTimeout(()=>setSaved(false),2000);
   };
 
   const resetPassword = async () => {
     const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
     const pwd = Array.from({length: 10}, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+    const res = await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email || null, password: pwd, password_changed: false });
+    if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
     setNewPassword(pwd);
     setResetDone(true);
     setCopied(false);
-    // Update in db and Supabase
     const updated = { ...client, password: pwd, passwordChanged: false };
     setDb(p => ({ ...p,
       clients: p.clients.map(c => c.id === client.id ? updated : c),
       users: p.users.map(u => u.clientId === client.id ? { ...u, password: pwd } : u),
     }));
-    await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email, password: pwd, password_changed: false });
   };
 
   const copyPassword = () => {
@@ -5403,10 +5400,11 @@ const AEditProfile = ({ client, db, setDb }) => {
         </div>
         <button onClick={async () => {
           const newStatus = client.status === "active" ? "inactive" : "active";
+          const res = await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email || null, status: newStatus });
+          if (!res) return alert(sbErr("No se pudo guardar el estado"));
           const updated = { ...f, status: newStatus };
           setF(updated);
           setDb(p => ({ ...p, clients: p.clients.map(c => c.id === client.id ? {...c, status: newStatus} : c) }));
-          await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email, status: newStatus });
         }}
           style={{ background: client.status === "active" ? t.dangerAlpha : t.accentAlpha, border: `1.5px solid ${client.status === "active" ? "rgba(224,90,90,0.3)" : "rgba(229,140,196,0.3)"}`, borderRadius: 10, padding: "8px 14px", cursor: "pointer", color: client.status === "active" ? t.danger : t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap" }}>
           {client.status === "active" ? "Desactivar" : "Activar"}
@@ -5699,9 +5697,11 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
 
   // ─── Rutina en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta rutinas/) ───
   const persistRoutine = async (nextRoutine) => {
+    const res = await sb.upsert("client_data", { client_id: client.id, routine_json: nextRoutine, updated_at: new Date().toISOString() });
+    if (!res) { setPdfError(sbErr("No se pudo guardar la rutina")); return false; }
     setR(nextRoutine);
     setDb(p=>({...p,routines:{...p.routines,[client.id]:nextRoutine}}));
-    await sb.upsert("client_data", { client_id: client.id, routine_json: nextRoutine, updated_at: new Date().toISOString() });
+    return true;
   };
   const uploadRoutinePdf = async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -5719,7 +5719,8 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       }, 120000);
       if (!res.ok) { const errText = await res.text(); throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`); }
       const pdfUrl = `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
-      await persistRoutine({ ...r, name: r.name || "Rutina", days: r.days || [], pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
+      const ok = await persistRoutine({ ...r, name: r.name || "Rutina", days: r.days || [], pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
+      if (!ok) return;
       setSaved(true); setTimeout(()=>setSaved(false),2000);
     } catch (err) {
       setPdfError("No se pudo subir el PDF. " + (err?.message || ""));
@@ -6523,9 +6524,11 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
 
   // ─── Dieta en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta dietas/) ───
   const persistDiet = async (nextDiet) => {
+    const res = await sb.upsert("client_data", { client_id: client.id, diet_json: nextDiet, updated_at: new Date().toISOString() });
+    if (!res) { setPdfError(sbErr("No se pudo guardar la dieta")); return false; }
     setD(nextDiet);
     setDb(p=>({...p,diets:{...p.diets,[client.id]:nextDiet}}));
-    await sb.upsert("client_data", { client_id: client.id, diet_json: nextDiet, updated_at: new Date().toISOString() });
+    return true;
   };
 
   const uploadDietPdf = async (e) => {
@@ -6562,7 +6565,8 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
         pdf_name: file.name,
         pdf_uploaded_at: new Date().toISOString(),
       };
-      await persistDiet(nextDiet);
+      const ok = await persistDiet(nextDiet);
+      if (!ok) return;
       setSaved(true); setTimeout(()=>setSaved(false),2000);
     } catch (err) {
       setPdfError("No se pudo subir el PDF. " + (err?.message || ""));
@@ -7223,9 +7227,14 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     if(!f.name||!f.email||!f.password) return alert("Nombre, usuario y contraseña son obligatorios");
     if (f.password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
     // Check for duplicate username
-    if (db.clients.some(c => c.email?.toLowerCase() === f.email.toLowerCase().trim())) {
-      return alert("Ya existe un cliente con este nombre de usuario");
+    const cleanEmail = f.email.trim();
+    if (db.clients.some(c => c.email?.toLowerCase() === cleanEmail.toLowerCase())) {
+      return alert("Ese correo ya tiene un usuario");
     }
+    const dupAdmin = await sb.select("admins", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (dupAdmin?.length) return alert("Ese correo ya tiene un usuario");
+    const dupClient = await sb.select("clients", `?email=eq.${encodeURIComponent(cleanEmail)}&select=id`);
+    if (dupClient?.length) return alert("Ese correo ya tiene un usuario");
     const id="c"+Date.now(), uid="u"+Date.now();
     const startDate = new Date().toISOString().slice(0,10);
     const avatar = f.name.split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase();
@@ -7236,14 +7245,22 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
       weightHistory:{ ...p.weightHistory, [id]: [] },
       coachNotes:{ ...p.coachNotes, [id]: [] },
     }));
-    await sb.upsert("clients", {
-      id, user_id: uid, name: f.name, email: f.email,
+    const res = await sb.upsert("clients", {
+      id, user_id: uid, name: f.name.trim(), email: cleanEmail,
       password: f.password, password_changed: false,
       status: "active", start_date: startDate, avatar,
       captador_id: f.captador_id || null,
       entrenador_id: f.entrenador_id || null,
       service_type: f.service_type || "full",
     });
+    if (!res) return alert(sbErr("No se pudo crear el cliente"));
+    setDb(p=>({
+      ...p,
+      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name,email:cleanEmail,password:f.password,phone:"",age:0,height:0,goal:"",personalNotes:"",injuries:"",captador_id:f.captador_id,entrenador_id:f.entrenador_id,service_type:f.service_type}],
+      users:[...p.users,{id:uid,email:cleanEmail,password:f.password,role:"client",name:f.name,clientId:id}],
+      weightHistory:{ ...p.weightHistory, [id]: [] },
+      coachNotes:{ ...p.coachNotes, [id]: [] },
+    }));
     // If created from an access request, mark it accepted
     if (prefilled?.id) {
       try {
@@ -7641,11 +7658,12 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     setSaving(true);
     try {
       // Use upsert on client_id to handle case of re-submitting
-      await sb.upsert("client_questionnaires", {
+      const qRes = await sb.upsert("client_questionnaires", {
         client_id: client.id,
         answers: a,
         completed_at: new Date().toISOString(),
       }, "client_id");
+      if (!qRes) throw new Error(sbErr("No se pudo guardar el cuestionario"));
       // Notify all admins
       const admins = await sb.select("admins", "?select=id");
       for (const admin of admins || []) {
@@ -7742,13 +7760,8 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
     const passwordChanged = !!newPass;
     const finalPassword = newPass || client.password;
     const updated = { ...client, ...f, age: +f.age||0, height: +f.height||0, password: finalPassword, passwordChanged };
-    setDb(p => ({
-      ...p,
-      clients: p.clients.map(c => c.id === client.id ? updated : c),
-      users: p.users.map(u => u.clientId === client.id ? { ...u, password: finalPassword } : u),
-    }));
-    await sb.upsert("clients", {
-      id: client.id, user_id: client.userId, name: client.name, email: client.email,
+    const res = await sb.upsert("clients", {
+      id: client.id, user_id: client.userId, name: client.name, email: client.email || null,
       phone: f.phone || null, age: +f.age || null, height_cm: +f.height || null,
       gender: f.gender,
       goal: f.goal, personal_notes: f.personalNotes || null, injuries: f.injuries || null,
@@ -7757,6 +7770,12 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
       password_changed: passwordChanged,
     });
     setSaving(false);
+    if (!res) return alert(sbErr("No se pudo guardar tu perfil"));
+    setDb(p => ({
+      ...p,
+      clients: p.clients.map(c => c.id === client.id ? updated : c),
+      users: p.users.map(u => u.clientId === client.id ? { ...u, password: finalPassword } : u),
+    }));
     onDone();
   };
 
@@ -7764,7 +7783,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "0 0 40px" }}>
       <div style={{ padding: "52px 20px 24px", background: `linear-gradient(180deg, rgba(229,140,196,0.1) 0%, transparent 100%)` }}>
         <div style={{ fontSize: 26, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 6 }}>
-          ¡Bienvenido, {client.name.split(" ")[0]}! 👋
+          ¡Bienvenido, {(client.name || "").split(" ")[0]}! 👋
         </div>
         <div style={{ fontSize: 15, color: t.textSub, lineHeight: 1.6 }}>
           Completa tu perfil para que tu coach pueda personalizar tu entrenamiento.
@@ -8364,7 +8383,7 @@ const CTracking = ({ client, db, setDb }) => {
       const loaded = {};
       try {
         const rows = await sb.select("checkins", `?client_id=eq.${client.id}&order=week_number`);
-        rows.forEach(r => {
+        (rows || []).forEach(r => {
           loaded[r.week_number] = mapCheckinRow(r);
         });
       } catch {}
@@ -8784,8 +8803,9 @@ export default function App() {
         sb.select("checkins", "?select=*&order=week_number.desc"),
         sb.select("client_subscriptions", "?select=*"),
       ]);
+      if (clients === null && subscriptions === null) throw new Error(sbErr("No se pudo cargar la base de datos"));
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
-      setSubscriptions(subscriptions || []);
+      if (Array.isArray(subscriptions)) setSubscriptions(subscriptions);
       await loadCustomFoods();
       await loadCustomExercises();
       await loadAdmins();
@@ -8811,7 +8831,8 @@ export default function App() {
     init();
   }, []);
 
-  const login = useCallback(async (email, password) => {
+  const login = useCallback(async (rawEmail, password) => {
+    const email = (rawEmail || "").trim();
     // ── Brute force protection ──────────────────────────────────────────────
     try {
       const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
@@ -8823,7 +8844,7 @@ export default function App() {
     } catch {}
 
     // 1. Check local users (already loaded from Supabase)
-    const localUser = db.users.find(u => u.email === email && u.password === password);
+    const localUser = db.users.find(u => (u.email || "").toLowerCase() === email.toLowerCase() && u.password === password);
     if (localUser) {
       await sb.insert("login_attempts", { email, success: true });
       try { localStorage.setItem("gf_currentUser", JSON.stringify(localUser)); } catch {}
@@ -8833,7 +8854,7 @@ export default function App() {
     }
     // 2. Check admins table in Supabase
     try {
-      const admins = await sb.select("admins", `?email=eq.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
+      const admins = await sb.select("admins", `?email=ilike.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
       if (admins?.length) {
         const a = admins[0];
         const adminUser = { id: a.id, email: a.email, password: a.password, role: a.role, name: a.name, passwordChanged: a.password_changed || false };
@@ -8847,7 +8868,7 @@ export default function App() {
     } catch {}
     // 3. Check clients table directly in Supabase (fallback if not yet loaded)
     try {
-      const clients = await sb.select("clients", `?email=eq.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
+      const clients = await sb.select("clients", `?email=ilike.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
       if (clients?.length) {
         const c = clients[0];
         const clientUser = {
