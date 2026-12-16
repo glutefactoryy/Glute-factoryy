@@ -1674,7 +1674,8 @@ const MealCard = ({ meal, index }) => {
 
 // ─── CDiet — main client diet view (v1.2) ─────────────────────────────────────
 const CDiet = ({ diet }) => {
-  if (!diet) return <Empty icon="food" text="Sin dieta asignada aún" />;
+  if (!diet || (!diet.pdf_url && !(diet.meals && diet.meals.length))) return <Empty icon="food" text="Sin dieta asignada aún" />;
+  const hasMeals = !!(diet.meals && diet.meals.length);
 
   const macros = [
     { label: "Kcal",     value: diet.calories,        color: t.warn    },
@@ -1686,11 +1687,31 @@ const CDiet = ({ diet }) => {
   return (
     <div>
       {/* Diet name */}
-      <div style={{ marginBottom: 16 }}>
-        <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>{diet.name}</div>
-      </div>
+      {diet.name && (
+        <div style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>{diet.name}</div>
+        </div>
+      )}
+
+      {/* Dieta en PDF */}
+      {diet.pdf_url && (
+        <Card accent style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(229,140,196,0.18)", border: "1.5px solid rgba(229,140,196,0.4)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>📄</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: t.text }}>Tu dieta en PDF</div>
+              <div style={{ fontSize: 12, color: t.textSub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{diet.pdf_name || "dieta.pdf"}</div>
+            </div>
+          </div>
+          <a href={diet.pdf_url} target="_blank" rel="noopener noreferrer"
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 14, background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 12, padding: "13px 22px", fontSize: 15, fontWeight: 700, textDecoration: "none", boxShadow: `0 4px 16px ${t.accentGlow}` }}>
+            Ver mi dieta (PDF)
+          </a>
+        </Card>
+      )}
 
       {/* Macros bar — unchanged from v1.1 */}
+      {hasMeals && (
       <Card accent style={{ marginBottom: 16 }}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4 }}>
           {macros.map(m => (
@@ -1701,6 +1722,7 @@ const CDiet = ({ diet }) => {
           ))}
         </div>
       </Card>
+      )}
 
       {/* Recommendations / notes from coach */}
       {diet.notes && diet.notes.trim() && (
@@ -1714,7 +1736,7 @@ const CDiet = ({ diet }) => {
 
       {/* Meal cards */}
       <div>
-        {diet.meals.map((meal, i) => (
+        {(diet.meals || []).map((meal, i) => (
           <MealCard key={meal.id || i} meal={meal} index={i}/>
         ))}
       </div>
@@ -6562,6 +6584,9 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
   const [d, setD] = useState(init || emptyDiet);
   const [saved, setSaved] = useState(false);
   const [openMeal, setOpenMeal] = useState(null);
+  const [pdfUploading, setPdfUploading] = useState(false);
+  const [pdfError, setPdfError] = useState("");
+  const pdfInputRef = useRef(null);
   useEffect(() => { setD(init||emptyDiet); setSaved(false); setOpenMeal(null); }, [client.id]);
 
   // Combined food DB: built-in + custom
@@ -6603,6 +6628,77 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     setDb(p=>({...p,diets:{...p.diets,[client.id]:dietWithTotals}}));
     setSaved(true); setTimeout(()=>setSaved(false),2000);
     await sb.upsert("client_data", { client_id: client.id, diet_json: dietWithTotals, updated_at: new Date().toISOString() });
+  };
+
+  // ─── Dieta en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta dietas/) ───
+  const persistDiet = async (nextDiet) => {
+    setD(nextDiet);
+    setDb(p=>({...p,diets:{...p.diets,[client.id]:nextDiet}}));
+    await sb.upsert("client_data", { client_id: client.id, diet_json: nextDiet, updated_at: new Date().toISOString() });
+  };
+
+  const uploadDietPdf = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") {
+      setPdfError("Solo se aceptan archivos PDF.");
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setPdfError("El PDF pesa más de 20 MB.");
+      return;
+    }
+    setPdfError("");
+    setPdfUploading(true);
+    try {
+      const path = `dietas/${client.id}/dieta-${Date.now()}.pdf`;
+      const res = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        method: "POST",
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
+        body: file,
+      }, 120000);
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`);
+      }
+      const pdfUrl = `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
+      const nextDiet = {
+        ...d,
+        name: d.name || "Dieta",
+        meals: d.meals || [],
+        pdf_url: pdfUrl,
+        pdf_name: file.name,
+        pdf_uploaded_at: new Date().toISOString(),
+      };
+      await persistDiet(nextDiet);
+      setSaved(true); setTimeout(()=>setSaved(false),2000);
+    } catch (err) {
+      setPdfError("No se pudo subir el PDF. " + (err?.message || ""));
+      logError("diet_pdf.upload", err?.message || String(err), `client=${client.id}`, err?.stack || "");
+    } finally {
+      setPdfUploading(false);
+    }
+  };
+
+  const removeDietPdf = async () => {
+    if (!d.pdf_url) return;
+    if (!confirm("¿Quitar el PDF de dieta asignado? La clienta dejará de verlo.")) return;
+    setPdfError("");
+    // Best effort: borrar el objeto de Storage
+    try {
+      const marker = "/storage/v1/object/public/checkin-photos/";
+      const idx = d.pdf_url.indexOf(marker);
+      if (idx >= 0) {
+        const path = d.pdf_url.slice(idx + marker.length);
+        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+          method: "DELETE",
+          headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
+        }, 30000);
+      }
+    } catch {}
+    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = d;
+    await persistDiet({ ...rest, meals: rest.meals || [] });
   };
 
   // Create meal with default 3 sections: protein / carb / fat
@@ -7023,6 +7119,47 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
       <Field label="📝 RECOMENDACIONES Y PAUTAS" value={d.notes || ""} onChange={v=>setD(p=>({...p,notes:v}))}
         multiline rows={4}
         placeholder="Ej: Beber 2-3L de agua al día. Cenar 2h antes de dormir. Post-entreno dentro de los 45min. Pesar alimentos en crudo..."/>
+
+      {/* Dieta en PDF */}
+      <div style={{ background: t.bgCard, border: `1.5px solid ${d.pdf_url ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 14, padding: "14px 16px", marginBottom: 16 }}>
+        <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>📄 DIETA EN PDF</div>
+        {d.pdf_url ? (
+          <div>
+            <div style={{ fontSize: 13, color: t.text, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.pdf_name || "dieta.pdf"}</div>
+            {d.pdf_uploaded_at && (
+              <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
+                Subido el {new Date(d.pdf_uploaded_at).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" })}
+              </div>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
+              <a href={d.pdf_url} target="_blank" rel="noopener noreferrer"
+                style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "#fff", borderRadius: 10, padding: "10px", fontSize: 12, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
+                Ver PDF
+              </a>
+              <button onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={pdfUploading}
+                style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px", cursor: pdfUploading ? "not-allowed" : "pointer", color: t.text, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1 }}>
+                {pdfUploading ? "Subiendo…" : "Sustituir PDF"}
+              </button>
+              <button onClick={removeDietPdf} disabled={pdfUploading}
+                style={{ background: t.dangerAlpha, border: "1.5px solid rgba(224,90,90,0.2)", borderRadius: 10, padding: "10px", cursor: pdfUploading ? "not-allowed" : "pointer", color: t.danger, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1 }}>
+                Quitar PDF
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div style={{ fontSize: 12, color: t.textSub, marginBottom: 12, lineHeight: 1.5 }}>
+              Sube la dieta en PDF y la clienta la verá en su apartado de dieta.
+            </div>
+            <button onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={pdfUploading}
+              style={{ width: "100%", background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, border: "none", borderRadius: 12, padding: "13px 22px", cursor: pdfUploading ? "not-allowed" : "pointer", color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: "inherit", opacity: pdfUploading ? 0.5 : 1, boxShadow: `0 4px 16px ${t.accentGlow}` }}>
+              {pdfUploading ? "Subiendo PDF…" : "Subir dieta en PDF"}
+            </button>
+          </div>
+        )}
+        {pdfError && <div style={{ fontSize: 12, color: t.danger, marginTop: 10, lineHeight: 1.5 }}>{pdfError}</div>}
+        <input ref={pdfInputRef} type="file" accept="application/pdf,.pdf" onChange={uploadDietPdf} style={{ display: "none" }}/>
+      </div>
 
       {/* Template actions */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
