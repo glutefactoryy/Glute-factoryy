@@ -1528,9 +1528,6 @@ const ClientApp = () => {
     { id: "diet",     icon: "food",      label: "Dieta",   hideForService: "training",  primary: true },
     { id: "routine",  icon: "dumbbell",  label: "Rutina",  hideForService: "nutrition", primary: true },
     { id: "tracking", icon: "lightning", label: "Reporte", primary: true },
-    { id: "weight",   icon: "scale",     label: "Peso"    },
-    { id: "notes",    icon: "notes",     label: "Notas"   },
-    { id: "chat",     icon: "chat",      label: "Chat"    },
   ];
   const navItems = allNavItems.filter(it => it.hideForService !== client.service_type);
 
