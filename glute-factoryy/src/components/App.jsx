@@ -1306,11 +1306,11 @@ const ClientApp = () => {
 
   const allNavItems = [
     { id: "home",     icon: "home",      label: "Inicio"  },
-    { id: "routine",  icon: "dumbbell",  label: "Rutina",  hideForService: "nutrition" },
-    { id: "diet",     icon: "food",      label: "Dieta",   hideForService: "training" },
+    { id: "diet",     icon: "food",      label: "Dieta",   hideForService: "training",  primary: true },
+    { id: "routine",  icon: "dumbbell",  label: "Rutina",  hideForService: "nutrition", primary: true },
+    { id: "tracking", icon: "lightning", label: "Reporte", primary: true },
     { id: "weight",   icon: "scale",     label: "Peso"    },
     { id: "notes",    icon: "notes",     label: "Notas"   },
-    { id: "tracking", icon: "lightning", label: "Check-in"},
     { id: "chat",     icon: "chat",      label: "Chat"    },
   ];
   const navItems = allNavItems.filter(it => it.hideForService !== client.service_type);
@@ -1327,7 +1327,7 @@ const ClientApp = () => {
               {tab === "diet"     && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Mi Dieta</div>}
               {tab === "weight"   && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Evolución</div>}
               {tab === "notes"    && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Seguimiento</div>}
-              {tab === "tracking" && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Check-in ⚡</div>}
+              {tab === "tracking" && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Reporte ⚡</div>}
               {tab === "chat"     && <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Chat 💬</div>}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
@@ -1340,7 +1340,7 @@ const ClientApp = () => {
         </div>
 
         <div style={{ padding: "16px 16px 0" }} className="fade-up">
-          {tab === "home"     && <CHome     client={client} weights={weights} notes={notes} db={db} onGoToCheckin={() => setTab("tracking")} onGoToQuestionnaire={() => setShowQuestionnaire(true)} hasQuestionnaire={hasQuestionnaire !== false} />}
+          {tab === "home"     && <CHome     client={client} weights={weights} notes={notes} db={db} onGoToCheckin={() => setTab("tracking")} onGoTo={(id) => setTab(id)} onGoToQuestionnaire={() => setShowQuestionnaire(true)} hasQuestionnaire={hasQuestionnaire !== false} />}
           {tab === "routine"  && <CRoutine  routine={routine} />}
           {tab === "diet"     && <CDiet     diet={diet} />}
           {tab === "weight"   && <CWeight   client={client} weights={weights} db={db} setDb={setDb} />}
@@ -1356,10 +1356,10 @@ const ClientApp = () => {
           const active = tab === item.id;
           return (
             <button key={item.id} onClick={() => setTab(item.id)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "6px 0", fontFamily: "inherit" }}>
-              <div style={{ width: 44, height: 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 10, background: active ? t.accentAlpha : "transparent", transition: "background 0.2s", color: active ? t.accent : t.textDim }}>
-                <Icon n={item.icon} s={20}/>
+              <div style={{ width: item.primary ? 48 : 44, height: item.primary ? 34 : 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 10, background: active ? t.accentAlpha : (item.primary ? "rgba(229,140,196,0.06)" : "transparent"), border: item.primary ? `1px solid ${active ? "rgba(229,140,196,0.45)" : "rgba(229,140,196,0.18)"}` : "1px solid transparent", transition: "background 0.2s", color: active ? t.accent : (item.primary ? t.textSub : t.textDim) }}>
+                <Icon n={item.icon} s={item.primary ? 22 : 20}/>
               </div>
-              <span style={{ fontSize: 10, fontWeight: 700, color: active ? t.accent : t.textDim, letterSpacing: "0.02em", transition: "color 0.2s" }}>{item.label}</span>
+              <span style={{ fontSize: item.primary ? 11 : 10, fontWeight: item.primary ? 800 : 700, color: active ? t.accent : (item.primary ? t.textSub : t.textDim), letterSpacing: "0.02em", transition: "color 0.2s" }}>{item.label}</span>
             </button>
           );
         })}
@@ -1368,7 +1368,7 @@ const ClientApp = () => {
   );
 };
 
-const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire, hasQuestionnaire }) => {
+const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoTo, onGoToQuestionnaire, hasQuestionnaire }) => {
   const { subscriptions } = useApp();
   const mySub = (subscriptions || []).find(x => x.client_id === client.id);
   const fmtD = ds => ds ? new Date(ds + "T00:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" }) : "—";
@@ -1382,8 +1382,31 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
   const currentWeekKey = getCalWeekKey(new Date());
   const hasCheckin = !!(db?.checkins?.[client.id]?.[currentWeekKey]);
 
+  const myDiet = db?.diets?.[client.id];
+  const myRoutine = db?.routines?.[client.id];
+  const primaryCards = [
+    ...(client.service_type !== "training" ? [{ id: "diet", icon: "🥗", title: "Mi Dieta", sub: myDiet?.pdf_url ? "Tu dieta en PDF está lista" : (myDiet?.meals?.length ? "Ver mi plan de alimentación" : "Tu coach la está preparando") }] : []),
+    ...(client.service_type !== "nutrition" ? [{ id: "routine", icon: "🏋️", title: "Mi Rutina", sub: myRoutine?.pdf_url ? "Tu rutina en PDF está lista" : (myRoutine?.days?.length ? `${myRoutine.days.length} día${myRoutine.days.length === 1 ? "" : "s"} de entrenamiento` : "Tu coach la está preparando") }] : []),
+    { id: "tracking", icon: "⚡", title: "Reporte semanal", sub: hasCheckin ? "Reporte de esta semana enviado ✓" : "Pendiente: haz tu reporte de esta semana" },
+  ];
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+
+      {/* Prioridad: Dieta, Rutina y Reporte */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {primaryCards.map(card => (
+          <button key={card.id} onClick={() => (card.id === "tracking" ? onGoToCheckin() : onGoTo && onGoTo(card.id))}
+            style={{ width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: "linear-gradient(135deg, rgba(229,140,196,0.16), rgba(229,140,196,0.05))", border: "1.5px solid rgba(229,140,196,0.35)", borderRadius: 18, padding: "18px", display: "flex", alignItems: "center", gap: 14, boxShadow: "0 6px 18px rgba(229,140,196,0.10)" }}>
+            <span style={{ width: 52, height: 52, borderRadius: 14, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0 }}>{card.icon}</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 17, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{card.title}</span>
+              <span style={{ display: "block", fontSize: 13, color: t.textSub, marginTop: 2, lineHeight: 1.4 }}>{card.sub}</span>
+            </span>
+            <span style={{ fontSize: 18, color: t.accent, fontWeight: 900, flexShrink: 0 }}>→</span>
+          </button>
+        ))}
+      </div>
 
       {/* Questionnaire reminder — only if NOT completed */}
       {!hasQuestionnaire && (
@@ -1395,21 +1418,6 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
             <button onClick={onGoToQuestionnaire}
               style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(229,140,196,0.3)" }}>
               Rellenar ahora →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Check-in reminder banner */}
-      {!hasCheckin && (
-        <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.1), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
-          <span style={{ fontSize: 26, flexShrink: 0, marginTop: 2 }}>⚡</span>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 4 }}>Check-in pendiente</div>
-            <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 12 }}>Tu coach está esperando tus datos de esta semana. Solo tarda 2 minutos.</div>
-            <button onClick={onGoToCheckin}
-              style={{ background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, color: "white", border: "none", borderRadius: 10, padding: "9px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: `0 4px 12px ${t.accentGlow}` }}>
-              Hacer check-in ahora →
             </button>
           </div>
         </div>
