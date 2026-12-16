@@ -684,6 +684,31 @@ const GFLogo = ({ size = "md" }) => {
   );
 };
 
+// ─── MARCA DE AGUA ────────────────────────────────────────────────────────────
+// Logo gf grande, fijo y muy transparente detrás del contenido (admin y
+// clienta). pointerEvents none: nunca bloquea toques ni botones.
+const Watermark = () => (
+  <img
+    src="/logo-mini.svg"
+    alt=""
+    aria-hidden="true"
+    draggable={false}
+    style={{
+      position: "fixed",
+      top: "50%",
+      left: "50%",
+      transform: "translate(-50%, -50%)",
+      width: "min(78vw, 420px)",
+      height: "auto",
+      opacity: 0.055,
+      pointerEvents: "none",
+      userSelect: "none",
+      WebkitUserSelect: "none",
+      zIndex: 0,
+    }}
+  />
+);
+
 // ─── DATABASE ─────────────────────────────────────────────────────────────────
 // IDs en formato UUID válido para compatibilidad con Supabase
 const ID = {
@@ -8411,6 +8436,7 @@ export default function App() {
     <ErrorBoundary>
       <Ctx.Provider value={{ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customFoods, loadCustomFoods, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }}>
         <GlobalStyles/>
+        <Watermark/>
         {(loadError || secondaryErrors.length > 0) && (
           <div role="alert" style={{ position: "sticky", top: 0, zIndex: 200, background: "rgba(224,90,90,0.16)", borderBottom: "1.5px solid rgba(224,90,90,0.4)", color: "#ffb3b3", padding: "calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <span>{loadError
