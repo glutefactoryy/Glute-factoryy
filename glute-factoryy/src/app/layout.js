@@ -4,9 +4,9 @@ export default function RootLayout({ children }) {
     <html lang="es">
       <head>
         <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="theme-color" content="#07090f" />
+        <meta name="theme-color" content="#0a0a0a" />
       </head>
-      <body style={{ margin: 0, background: '#07090f' }}>{children}</body>
+      <body style={{ margin: 0, background: '#0a0a0a' }}>{children}</body>
     </html>
   )
 }

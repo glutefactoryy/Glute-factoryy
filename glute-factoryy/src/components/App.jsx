@@ -1,12 +1,12 @@
 import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo } from "react";
 
-const APP_VERSION = "6.0.1";
+const APP_VERSION = "7.0.0";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── SUPABASE CONFIG (v2.0) ───────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
-const SB_URL = "https://vspjqlgaxzscalthwxfp.supabase.co";
-const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZzcGpxbGdheHpzY2FsdGh3eGZwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYzNTk2NTMsImV4cCI6MjA5MTkzNTY1M30.4c2Hq-110UFEQR1VuCIDALs_pDg1GdXjuVB4nTYfkyw";
+const SB_URL = "https://ndaryiybcfgcqrypmpkk.supabase.co";
+const SB_KEY = "sb_publishable_Kl5tM_Lsi9BR7cYCL0DigA_S16rNYn2";
 
 const SB_H = {
   "apikey": SB_KEY,
@@ -481,27 +481,27 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
 
 // ─── TOKENS ───────────────────────────────────────────────────────────────────
 const t = {
-  bg:          "#05070e",
-  bgCard:      "#0a1120",
-  bgElevated:  "#0f1928",
-  bgInput:     "#0b1422",
-  border:      "#14203a",
-  borderMid:   "#1a2d4a",
-  borderAccent:"rgba(30,155,191,0.3)",
-  accent:      "#1E9BBF",
-  accentLight: "#29bae0",
-  accentDim:   "#14708a",
-  accentAlpha: "rgba(30,155,191,0.12)",
-  accentGlow:  "rgba(30,155,191,0.28)",
-  accentGlow2: "rgba(30,155,191,0.08)",
-  text:        "#f0f6ff",
-  textSub:     "#6b8ea8",
-  textDim:     "#2e4560",
+  bg:          "#0a0a0a",
+  bgCard:      "#141414",
+  bgElevated:  "#1c1c1c",
+  bgInput:     "#161616",
+  border:      "#262626",
+  borderMid:   "#333333",
+  borderAccent:"rgba(229,140,196,0.3)",
+  accent:      "#e58cc4",
+  accentLight: "#f2b3da",
+  accentDim:   "#c45a9e",
+  accentAlpha: "rgba(229,140,196,0.12)",
+  accentGlow:  "rgba(229,140,196,0.28)",
+  accentGlow2: "rgba(229,140,196,0.08)",
+  text:        "#fafafa",
+  textSub:     "#a8a8a8",
+  textDim:     "#5a5a5a",
   danger:      "#e05a5a",
   dangerAlpha: "rgba(224,90,90,0.12)",
   warn:        "#f0a030",
   warnAlpha:   "rgba(240,160,48,0.12)",
-  success:     "#1E9BBF",
+  success:     "#5fb98e",
   white:       "#ffffff",
 };
 
@@ -550,7 +550,7 @@ const GFLogo = ({ size = "md" }) => {
   const scale = size === "lg" ? 1 : 0.8;
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-      <div style={{ width: Math.round(72*scale), height: Math.round(72*scale), borderRadius: Math.round(20*scale), background: "linear-gradient(135deg, #1E9BBF, #0d5f75)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(30,155,191,0.35)" }}>
+      <div style={{ width: Math.round(72*scale), height: Math.round(72*scale), borderRadius: Math.round(20*scale), background: "linear-gradient(135deg, #e58cc4, #9e3d7d)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(229,140,196,0.35)" }}>
         <svg width={Math.round(42*scale)} height={Math.round(42*scale)} viewBox="0 0 42 42" fill="none">
           <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
           <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -666,7 +666,7 @@ const Icon = ({ n, s = 20, style: sx }) => {
 const Pill = ({ children, color = "default" }) => {
   const map = {
     default: { bg: t.bgElevated,   text: t.textSub,   bd: t.border },
-    accent:  { bg: t.accentAlpha,  text: t.accent,    bd: "rgba(30,155,191,0.25)" },
+    accent:  { bg: t.accentAlpha,  text: t.accent,    bd: "rgba(229,140,196,0.25)" },
     danger:  { bg: t.dangerAlpha,  text: t.danger,    bd: "rgba(224,90,90,0.25)" },
     warn:    { bg: t.warnAlpha,    text: t.warn,      bd: "rgba(240,160,48,0.25)" },
   };
@@ -681,9 +681,9 @@ const Pill = ({ children, color = "default" }) => {
 const Av = ({ initials, size = 44 }) => (
   <div style={{
     width: size, height: size, borderRadius: size * 0.3, flexShrink: 0,
-    background: `linear-gradient(135deg, rgba(30,155,191,0.3) 0%, rgba(20,112,138,0.15) 100%)`,
-    border: `1.5px solid rgba(30,155,191,0.4)`,
-    boxShadow: `0 4px 14px rgba(30,155,191,0.18)`,
+    background: `linear-gradient(135deg, rgba(229,140,196,0.3) 0%, rgba(196,90,158,0.15) 100%)`,
+    border: `1.5px solid rgba(229,140,196,0.4)`,
+    boxShadow: `0 4px 14px rgba(229,140,196,0.18)`,
     display: "flex", alignItems: "center", justifyContent: "center",
     color: t.accent, fontSize: size * 0.32, fontWeight: 800, letterSpacing: "0.03em",
   }}>{initials}</div>
@@ -774,13 +774,13 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
 const Card = ({ children, onClick, style: sx = {}, accent }) => (
   <div onClick={onClick ? guardClick(onClick, 400) : undefined} style={{
     background: accent
-      ? `linear-gradient(135deg, rgba(30,155,191,0.1) 0%, ${t.bgCard} 60%)`
-      : `linear-gradient(135deg, ${t.bgCard} 0%, #080f1c 100%)`,
+      ? `linear-gradient(135deg, rgba(229,140,196,0.1) 0%, ${t.bgCard} 60%)`
+      : `linear-gradient(135deg, ${t.bgCard} 0%, #101010 100%)`,
     borderRadius: 18,
     padding: 18,
-    border: `1.5px solid ${accent ? "rgba(30,155,191,0.3)" : t.border}`,
+    border: `1.5px solid ${accent ? "rgba(229,140,196,0.3)" : t.border}`,
     boxShadow: accent
-      ? `0 4px 24px rgba(30,155,191,0.12), 0 1px 0 rgba(30,155,191,0.15) inset`
+      ? `0 4px 24px rgba(229,140,196,0.12), 0 1px 0 rgba(229,140,196,0.15) inset`
       : `0 4px 20px rgba(0,0,0,0.3), 0 1px 0 rgba(255,255,255,0.02) inset`,
     cursor: onClick ? "pointer" : "default",
     transition: "transform 0.12s, border-color 0.15s, box-shadow 0.15s",
@@ -917,14 +917,14 @@ const Login = () => {
   return (
     <div style={{ minHeight: "100vh", background: t.bg, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "24px 20px" }}>
       {/* Ambient */}
-      <div style={{ position: "fixed", top: 0, left: "50%", transform: "translateX(-50%)", width: 500, height: 400, background: `radial-gradient(ellipse at 50% 0%, rgba(30,155,191,0.12) 0%, transparent 70%)`, pointerEvents: "none" }}/>
+      <div style={{ position: "fixed", top: 0, left: "50%", transform: "translateX(-50%)", width: 500, height: 400, background: `radial-gradient(ellipse at 50% 0%, rgba(229,140,196,0.12) 0%, transparent 70%)`, pointerEvents: "none" }}/>
 
       <div style={{ width: "100%", maxWidth: 380, position: "relative" }}>
         {/* Logo block */}
         <div style={{ textAlign: "center", marginBottom: 44 }}>
           <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             {/* App icon - opción 2: pulso + flecha */}
-            <div style={{ width: 72, height: 72, borderRadius: 20, background: `linear-gradient(135deg, #1E9BBF, #0d5f75)`, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 8px 32px rgba(30,155,191,0.35)`, marginBottom: 4 }}>
+            <div style={{ width: 72, height: 72, borderRadius: 20, background: `linear-gradient(135deg, #e58cc4, #9e3d7d)`, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 8px 32px rgba(229,140,196,0.35)`, marginBottom: 4 }}>
               <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
                 <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
                 <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -1277,7 +1277,7 @@ const ClientApp = () => {
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", display: "flex", flexDirection: "column" }}>
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: "calc(90px + env(safe-area-inset-bottom, 0px))" }}>
-        <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(30,155,191,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}`, marginBottom: 4 }}>
+        <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}`, marginBottom: 4 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>
@@ -1310,7 +1310,7 @@ const ClientApp = () => {
       </div>
 
       {/* Bottom nav */}
-      <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 430, background: "rgba(7,9,15,0.97)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", borderTop: `1px solid ${t.border}`, display: "flex", paddingTop: 10, paddingBottom: "env(safe-area-inset-bottom, 16px)", zIndex: 100 }}>
+      <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 430, background: "rgba(10,10,10,0.97)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", borderTop: `1px solid ${t.border}`, display: "flex", paddingTop: 10, paddingBottom: "env(safe-area-inset-bottom, 16px)", zIndex: 100 }}>
         {navItems.map(item => {
           const active = tab === item.id;
           return (
@@ -1343,13 +1343,13 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
 
       {/* Questionnaire reminder — only if NOT completed */}
       {!hasQuestionnaire && (
-        <div style={{ background: "linear-gradient(135deg, rgba(240,160,48,0.12), rgba(240,160,48,0.04))", border: "1.5px solid rgba(240,160,48,0.3)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
+        <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
           <span style={{ fontSize: 26, flexShrink: 0, marginTop: 2 }}>📋</span>
           <div>
             <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 4 }}>Cuestionario inicial pendiente</div>
             <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 12 }}>Rellena este cuestionario para que tu coach pueda personalizar tu plan al máximo. Son solo unos minutos.</div>
             <button onClick={onGoToQuestionnaire}
-              style={{ background: "linear-gradient(135deg, #f0a030, #c07818)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(240,160,48,0.3)" }}>
+              style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(229,140,196,0.3)" }}>
               Rellenar ahora →
             </button>
           </div>
@@ -1358,7 +1358,7 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
 
       {/* Check-in reminder banner */}
       {!hasCheckin && (
-        <div style={{ background: "linear-gradient(135deg, rgba(30,155,191,0.1), rgba(30,155,191,0.04))", border: "1.5px solid rgba(30,155,191,0.25)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
+        <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.1), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
           <span style={{ fontSize: 26, flexShrink: 0, marginTop: 2 }}>⚡</span>
           <div>
             <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 4 }}>Check-in pendiente</div>
@@ -1372,7 +1372,7 @@ const CHome = ({ client, weights, notes, db, onGoToCheckin, onGoToQuestionnaire,
       )}
 
       {/* Goal banner */}
-      <div style={{ background: `linear-gradient(135deg, rgba(30,155,191,0.15), rgba(30,155,191,0.05))`, border: `1px solid rgba(30,155,191,0.2)`, borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14 }}>
+      <div style={{ background: `linear-gradient(135deg, rgba(229,140,196,0.15), rgba(229,140,196,0.05))`, border: `1px solid rgba(229,140,196,0.2)`, borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14 }}>
         <div style={{ width: 42, height: 42, borderRadius: 12, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", color: t.accent, flexShrink: 0 }}>
           <Icon n="target" s={20}/>
         </div>
@@ -1441,7 +1441,7 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
     {/* Day header */}
     <div style={{ marginBottom: 20 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
-        <div style={{ width: 32, height: 32, borderRadius: 9, background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        <div style={{ width: 32, height: 32, borderRadius: 9, background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
           <span style={{ fontSize: 13, fontWeight: 900, color: t.accent }}>{dayIndex + 1}</span>
         </div>
         <div>
@@ -1490,10 +1490,10 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
               ) : (
                 // Simple chips (legacy)
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: ex.notes ? 8 : 0 }}>
-                  <span style={{ background: t.accentAlpha, border: `1px solid rgba(30,155,191,0.2)`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 700, color: t.accent }}>
+                  <span style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.2)`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 700, color: t.accent }}>
                     {ex.sets} series
                   </span>
-                  <span style={{ background: t.accentAlpha, border: `1px solid rgba(30,155,191,0.2)`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 700, color: t.accent }}>
+                  <span style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.2)`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 700, color: t.accent }}>
                     {ex.reps} reps
                   </span>
                   <span style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 600, color: t.textSub }}>
@@ -1515,7 +1515,7 @@ const RoutineDayDetail = ({ day, dayIndex, totalDays, onBack }) => (
 
     {/* Coach tip */}
     {day.coachTip && (
-      <div style={{ background: "linear-gradient(135deg, rgba(30,155,191,0.1), rgba(30,155,191,0.04))", border: `1.5px solid rgba(30,155,191,0.22)`, borderRadius: 16, padding: "16px 18px" }}>
+      <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.1), rgba(229,140,196,0.04))", border: `1.5px solid rgba(229,140,196,0.22)`, borderRadius: 16, padding: "16px 18px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
           <span style={{ fontSize: 18 }}>💡</span>
           <span style={{ fontSize: 11, color: t.accent, fontWeight: 800, letterSpacing: "0.06em" }}>RECOMENDACIONES DEL COACH</span>
@@ -1566,7 +1566,7 @@ const CRoutine = ({ routine }) => {
         {routine.days.map((day, i) => (
           <button key={day.id} onClick={() => setSelectedDay(i)}
             style={{ background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, cursor: "pointer", fontFamily: "inherit", textAlign: "left", width: "100%", transition: "border-color 0.15s, transform 0.1s" }}
-            onMouseEnter={e => { e.currentTarget.style.borderColor = "rgba(30,155,191,0.3)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
+            onMouseEnter={e => { e.currentTarget.style.borderColor = "rgba(229,140,196,0.3)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
             onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.transform = "none"; }}
             onTouchStart={e => e.currentTarget.style.transform = "scale(0.98)"}
             onTouchEnd={e => e.currentTarget.style.transform = "scale(1)"}
@@ -1594,14 +1594,14 @@ const CRoutine = ({ routine }) => {
 
 // ─── v1.2 DIET SECTION CONFIG ─────────────────────────────────────────────────
 const SECTION_CONFIG = {
-  protein:     { label: "Proteína",      color: "#0D8EAD", bg: "rgba(13,142,173,0.10)", border: "rgba(13,142,173,0.25)", emoji: "🥩" },
+  protein:     { label: "Proteína",      color: "#e58cc4", bg: "rgba(229,140,196,0.10)", border: "rgba(229,140,196,0.25)", emoji: "🥩" },
   carbs:       { label: "Carbohidratos", color: "#a78bfa", bg: "rgba(167,139,250,0.10)", border: "rgba(167,139,250,0.25)", emoji: "🌾" },
   fats:        { label: "Grasas",        color: "#f0a030", bg: "rgba(240,160,48,0.10)",  border: "rgba(240,160,48,0.25)",  emoji: "🫒" },
   fat:         { label: "Grasas",        color: "#f0a030", bg: "rgba(240,160,48,0.10)",  border: "rgba(240,160,48,0.25)",  emoji: "🫒" },
   veggies:     { label: "Verduras",      color: "#5fb98e", bg: "rgba(95,185,142,0.10)",  border: "rgba(95,185,142,0.25)",  emoji: "🥗" },
   fruits:      { label: "Frutas",        color: "#e58cc4", bg: "rgba(229,140,196,0.10)", border: "rgba(229,140,196,0.25)", emoji: "🍓" },
   extras:      { label: "Adicionales",   color: "#6ee7b7", bg: "rgba(110,231,183,0.10)", border: "rgba(110,231,183,0.25)", emoji: "➕" },
-  intraWorkout:{ label: "Intra-Entreno", color: "#38bdf8", bg: "rgba(56,189,248,0.10)",  border: "rgba(56,189,248,0.25)",  emoji: "⚡" },
+  intraWorkout:{ label: "Intra-Entreno", color: "#f2b3da", bg: "rgba(242,179,218,0.10)",  border: "rgba(242,179,218,0.25)",  emoji: "⚡" },
 };
 
 // Section block (protein / carbs / fats / extras / intraWorkout)
@@ -1661,12 +1661,12 @@ const MealSection = ({ section }) => {
 const MealCard = ({ meal, index }) => {
   const [open, setOpen] = useState(index === 0);
   return (
-    <div style={{ borderRadius: 18, overflow: "hidden", border: `1.5px solid ${open ? "rgba(13,142,173,0.3)" : t.border}`, background: t.bgCard, marginBottom: 12, transition: "border-color 0.2s" }}>
+    <div style={{ borderRadius: 18, overflow: "hidden", border: `1.5px solid ${open ? "rgba(229,140,196,0.3)" : t.border}`, background: t.bgCard, marginBottom: 12, transition: "border-color 0.2s" }}>
       {/* Header — always visible, tap to expand */}
       <button onClick={() => setOpen(o => !o)}
         style={{ width: "100%", background: "none", border: "none", cursor: "pointer", padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, fontFamily: "inherit", textAlign: "left" }}>
         {/* Meal number badge */}
-        <div style={{ width: 42, height: 42, borderRadius: 12, background: open ? "rgba(13,142,173,0.2)" : "rgba(255,255,255,0.05)", border: `1.5px solid ${open ? "rgba(13,142,173,0.4)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.2s" }}>
+        <div style={{ width: 42, height: 42, borderRadius: 12, background: open ? "rgba(229,140,196,0.2)" : "rgba(255,255,255,0.05)", border: `1.5px solid ${open ? "rgba(229,140,196,0.4)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.2s" }}>
           <span style={{ fontSize: 16, fontWeight: 900, color: open ? t.accent : t.textSub }}>{index + 1}</span>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -1986,7 +1986,7 @@ const AdminBaseDiets = ({ onBack }) => {
           </button>
 
           <button onClick={() => setSelectedId("male-3000")}
-            style={{ width: "100%", background: t.bgCard, border: `1.5px solid rgba(30,155,191,0.25)`, borderRadius: 14, padding: "16px 18px", marginBottom: 12, display: "flex", alignItems: "center", gap: 14, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+            style={{ width: "100%", background: t.bgCard, border: `1.5px solid rgba(229,140,196,0.25)`, borderRadius: 14, padding: "16px 18px", marginBottom: 12, display: "flex", alignItems: "center", gap: 14, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
             <div style={{ width: 48, height: 48, borderRadius: 12, background: `linear-gradient(135deg, ${t.accent}, ${t.accentDim})`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, color: "white", fontWeight: 900 }}>♂</div>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 800, color: t.text }}>Hombre · 3000 kcal</div>
@@ -2211,8 +2211,8 @@ const BaseDietEditor = ({ baseDietId, initialMeals, baseDietName, allFoods, curr
       {(meals || []).map(meal => {
         const isOpen = openMeal === meal.id;
         return (
-          <div key={meal.id} style={{ border: `1.5px solid ${isOpen ? "rgba(13,142,173,0.3)" : t.border}`, borderRadius: 14, marginBottom: 10, overflow: "hidden" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", background: isOpen ? "rgba(13,142,173,0.06)" : "transparent" }}>
+          <div key={meal.id} style={{ border: `1.5px solid ${isOpen ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 14, marginBottom: 10, overflow: "hidden" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", background: isOpen ? "rgba(229,140,196,0.06)" : "transparent" }}>
               <button onClick={() => setOpenMeal(isOpen ? null : meal.id)}
                 style={{ flex: 1, background: "none", border: "none", cursor: "pointer", textAlign: "left", fontFamily: "inherit", display: "flex", alignItems: "center", gap: 10 }}>
                 <div style={{ color: isOpen ? t.accent : t.textDim, transform: isOpen ? "rotate(180deg)" : "none" }}><Icon n="down" s={15}/></div>
@@ -2399,11 +2399,11 @@ const AdminErrors = ({ onBack }) => {
       {/* Filter tabs */}
       <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
         <button onClick={() => setShowAll(false)}
-          style={{ flex: 1, background: !showAll ? t.accentAlpha : t.bgCard, border: `1.5px solid ${!showAll ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "9px", cursor: "pointer", color: !showAll ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+          style={{ flex: 1, background: !showAll ? t.accentAlpha : t.bgCard, border: `1.5px solid ${!showAll ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "9px", cursor: "pointer", color: !showAll ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
           Pendientes ({unresolvedCount})
         </button>
         <button onClick={() => setShowAll(true)}
-          style={{ flex: 1, background: showAll ? t.accentAlpha : t.bgCard, border: `1.5px solid ${showAll ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "9px", cursor: "pointer", color: showAll ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+          style={{ flex: 1, background: showAll ? t.accentAlpha : t.bgCard, border: `1.5px solid ${showAll ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "9px", cursor: "pointer", color: showAll ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
           Todos ({errors.length})
         </button>
       </div>
@@ -2607,11 +2607,11 @@ const AdminPaymentSummary = ({ onBack, db }) => {
       {/* Toggle annual / monthly */}
       <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
         <button onClick={() => setAnnualMode(false)}
-          style={{ flex: 1, background: !annualMode ? t.accentAlpha : t.bgCard, border: `1.5px solid ${!annualMode ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: !annualMode ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+          style={{ flex: 1, background: !annualMode ? t.accentAlpha : t.bgCard, border: `1.5px solid ${!annualMode ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: !annualMode ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
           Mensual
         </button>
         <button onClick={() => setAnnualMode(true)}
-          style={{ flex: 1, background: annualMode ? t.accentAlpha : t.bgCard, border: `1.5px solid ${annualMode ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: annualMode ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+          style={{ flex: 1, background: annualMode ? t.accentAlpha : t.bgCard, border: `1.5px solid ${annualMode ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px", cursor: "pointer", color: annualMode ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
           Anual
         </button>
       </div>
@@ -2655,7 +2655,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
       {!loading && payments.length > 0 && tab === "summary" && (
         <>
           {/* Total */}
-          <Card style={{ marginBottom: 14, background: "linear-gradient(135deg, rgba(30,155,191,0.12), rgba(30,155,191,0.04))", border: "1.5px solid rgba(30,155,191,0.25)" }}>
+          <Card style={{ marginBottom: 14, background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)" }}>
             <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>💰 INGRESOS TOTALES</div>
             <div style={{ fontSize: 36, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{round(totalIncome)} <span style={{ fontSize: 18, color: t.textSub, fontWeight: 700 }}>tk</span></div>
             <div style={{ fontSize: 12, color: t.textSub, marginTop: 6 }}>
@@ -2798,7 +2798,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
                         <g key={i}>
                           {isHigh && (
                             <rect x={x + 1} y={y} width={Math.max(barW, 2)} height={h}
-                              fill="#1E9BBF" rx="2"/>
+                              fill="#e58cc4" rx="2"/>
                           )}
                           {(barCount <= 12 || i % Math.ceil(barCount / 12) === 0) && (
                             <text x={x + barW/2 + 1} y={chartH - 8} fill={t.textDim} fontSize="9" textAnchor="middle" fontFamily="inherit">
@@ -2840,7 +2840,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
       {/* TAB: QUIÉN RECIBE QUÉ */}
       {!loading && payments.length > 0 && tab === "recipients" && (
         <>
-          <Card style={{ marginBottom: 12, background: "linear-gradient(135deg, rgba(30,155,191,0.12), rgba(30,155,191,0.04))", border: "1.5px solid rgba(30,155,191,0.25)" }}>
+          <Card style={{ marginBottom: 12, background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.25)" }}>
             <div style={{ fontSize: 10, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 6 }}>💰 TOTAL FACTURADO</div>
             <div style={{ fontSize: 30, fontWeight: 900, color: t.text }}>{round(totalIncome)} <span style={{ fontSize: 16, color: t.textSub, fontWeight: 700 }}>tk</span></div>
             <div style={{ fontSize: 11, color: t.textSub, marginTop: 4 }}>{annualMode ? `Año ${year}` : `${monthNames[month]} ${year}`}</div>
@@ -2873,7 +2873,7 @@ const AdminPaymentSummary = ({ onBack, db }) => {
             </Card>
           ) : (
             Object.entries(adminTotals).sort((a,b) => b[1].total - a[1].total).map(([id, t2], idx) => (
-              <Card key={id} style={{ marginBottom: 8, borderLeft: `3px solid ${idx === 0 ? "#1E9BBF" : "rgba(30,155,191,0.4)"}` }}>
+              <Card key={id} style={{ marginBottom: 8, borderLeft: `3px solid ${idx === 0 ? "#e58cc4" : "rgba(229,140,196,0.4)"}` }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
                   <strong style={{ color: t.text, fontSize: 14 }}>
                     {idx === 0 ? "🏆 " : ""}{adminMap[id] || "Admin desconocido"}
@@ -2972,7 +2972,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
         <div style={{ fontSize: 22, fontWeight: 900, color: t.text }}>💰 Pagos</div>
         <button onClick={onSummary}
-          style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 10, padding: "7px 12px", cursor: "pointer", color: t.accent, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
+          style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "7px 12px", cursor: "pointer", color: t.accent, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
           📊 Resumen
         </button>
       </div>
@@ -2996,7 +2996,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
           <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, marginTop: 2 }}>Al día</div>
         </button>
         <button onClick={() => setFilter("none")}
-          style={{ background: filter === "none" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter === "none" ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", fontFamily: "inherit", textAlign: "center" }}>
+          style={{ background: filter === "none" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter === "none" ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", fontFamily: "inherit", textAlign: "center" }}>
           <div style={{ fontSize: 18, fontWeight: 900, color: t.textSub }}>{counts.none}</div>
           <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, marginTop: 2 }}>Sin plan</div>
         </button>
@@ -3620,7 +3620,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
             {[["training", "💪", "Solo entreno"], ["nutrition", "🥗", "Solo nutrición"], ["full", "⭐", "Completo"]].map(([val, em, lbl]) => (
               <button key={val} onClick={() => saveAssign({ ...assign, service_type: val })}
-                style={{ background: assign.service_type === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${assign.service_type === val ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", color: assign.service_type === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                style={{ background: assign.service_type === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${assign.service_type === val ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", color: assign.service_type === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
                 <span style={{ fontSize: 18 }}>{em}</span>
                 {lbl}
               </button>
@@ -3657,7 +3657,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
             {Object.entries(PLAN_LABELS).map(([k, l]) => (
               <button key={k} onClick={() => onPlanChange(k)}
-                style={{ background: form.plan_type === k ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.plan_type === k ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 8, padding: "10px", cursor: "pointer", color: form.plan_type === k ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+                style={{ background: form.plan_type === k ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.plan_type === k ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 8, padding: "10px", cursor: "pointer", color: form.plan_type === k ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
                 {l}
               </button>
             ))}
@@ -3696,7 +3696,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {recipients.map(r => (
                 <button key={r.id} onClick={() => setField("paid_to", form.paid_to === r.label ? "" : r.label)}
-                  style={{ background: form.paid_to === r.label ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.paid_to === r.label ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 8, padding: "9px 14px", cursor: "pointer", color: form.paid_to === r.label ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+                  style={{ background: form.paid_to === r.label ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.paid_to === r.label ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 8, padding: "9px 14px", cursor: "pointer", color: form.paid_to === r.label ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
                   {r.label}
                 </button>
               ))}
@@ -3715,7 +3715,7 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {methods.map(m => (
                 <button key={m.id} onClick={() => setField("payment_method", form.payment_method === m.label ? "" : m.label)}
-                  style={{ background: form.payment_method === m.label ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.payment_method === m.label ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 8, padding: "9px 14px", cursor: "pointer", color: form.payment_method === m.label ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+                  style={{ background: form.payment_method === m.label ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.payment_method === m.label ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 8, padding: "9px 14px", cursor: "pointer", color: form.payment_method === m.label ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
                   {m.label}
                 </button>
               ))}
@@ -3893,7 +3893,7 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
           <div style={{ fontSize: 9, color: t.textSub, fontWeight: 700, marginTop: 2 }}>Rechazadas</div>
         </button>
         <button onClick={() => setFilter("all")}
-          style={{ background: filter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter === "all" ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", fontFamily: "inherit", textAlign: "center" }}>
+          style={{ background: filter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter === "all" ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", fontFamily: "inherit", textAlign: "center" }}>
           <div style={{ fontSize: 18, fontWeight: 900, color: t.text }}>{requests.length}</div>
           <div style={{ fontSize: 9, color: t.textSub, fontWeight: 700, marginTop: 2 }}>Todas</div>
         </button>
@@ -4140,7 +4140,7 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:6 }}>
         <div style={{ fontSize: 20, fontWeight: 900, color: t.text }}>📋 Plantillas de rutinas</div>
         <button onClick={() => setShowCreate(s => !s)}
-          style={{ background: t.accentAlpha, border:`1.5px solid rgba(30,155,191,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
+          style={{ background: t.accentAlpha, border:`1.5px solid rgba(229,140,196,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
           {showCreate ? "Cancelar" : "+ Nueva"}
         </button>
       </div>
@@ -4157,7 +4157,7 @@ const AdminRoutineTemplates = ({ onBack, db, setDb }) => {
             <div style={{ display: "flex", gap: 6 }}>
               {[["any","Ambos"],["male","Hombre"],["female","Mujer"]].map(([k,l]) => (
                 <button key={k} onClick={() => setNewGender(k)}
-                  style={{ flex:1, background: newGender === k ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${newGender === k ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 8, padding: "8px", cursor: "pointer", color: newGender === k ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+                  style={{ flex:1, background: newGender === k ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${newGender === k ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 8, padding: "8px", cursor: "pointer", color: newGender === k ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
                   {l}
                 </button>
               ))}
@@ -4295,7 +4295,7 @@ const AdminExercises = ({ onBack }) => {
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:6 }}>
         <div style={{ fontSize: 20, fontWeight: 900, color: t.text }}>Ejercicios personalizados</div>
         <button onClick={() => { setShowAdd(s => !s); resetForm(); }}
-          style={{ background: t.accentAlpha, border:`1.5px solid rgba(30,155,191,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
+          style={{ background: t.accentAlpha, border:`1.5px solid rgba(229,140,196,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
           {showAdd ? "Cancelar" : "+ Añadir"}
         </button>
       </div>
@@ -4345,7 +4345,7 @@ const AdminExercises = ({ onBack }) => {
             style={{ width: "100%", background: t.bgCard, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "11px 14px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", marginBottom: 10 }}/>
           <div style={{ display: "flex", gap: 4, overflowX: "auto", paddingBottom: 8, marginBottom: 14, scrollbarWidth: "none" }}>
             <button onClick={() => setMuscleFilter("all")}
-              style={{ background: muscleFilter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${muscleFilter === "all" ? "rgba(30,155,191,0.35)" : t.border}`, borderRadius: 8, padding: "6px 11px", cursor: "pointer", color: muscleFilter === "all" ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap", flexShrink: 0 }}>
+              style={{ background: muscleFilter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${muscleFilter === "all" ? "rgba(229,140,196,0.35)" : t.border}`, borderRadius: 8, padding: "6px 11px", cursor: "pointer", color: muscleFilter === "all" ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap", flexShrink: 0 }}>
               Todos
             </button>
             {MUSCLE_GROUPS.map(mg => (
@@ -4455,7 +4455,7 @@ const AdminFoods = ({ onBack }) => {
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:6 }}>
         <div style={{ fontSize: 20, fontWeight: 900, color: t.text }}>Alimentos personalizados</div>
         <button onClick={() => { setShowAdd(s => !s); resetForm(); }}
-          style={{ background: t.accentAlpha, border:`1.5px solid rgba(30,155,191,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
+          style={{ background: t.accentAlpha, border:`1.5px solid rgba(229,140,196,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
           {showAdd ? "Cancelar" : "+ Añadir"}
         </button>
       </div>
@@ -4476,7 +4476,7 @@ const AdminFoods = ({ onBack }) => {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
               {[["proteina","🥩 Proteína"],["carbohidrato","🍚 Hidrato"],["grasa","🥑 Grasa"],["verdura","🥗 Verdura"],["fruta","🍓 Fruta"]].map(([val, lbl]) => (
                 <button key={val} onClick={() => setForm(p => ({ ...p, cat: val }))}
-                  style={{ background: form.cat === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.cat === val ? "rgba(30,155,191,0.3)" : t.border}`, borderRadius: 10, padding: "10px 6px", cursor: "pointer", color: form.cat === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
+                  style={{ background: form.cat === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${form.cat === val ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "10px 6px", cursor: "pointer", color: form.cat === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
                   {lbl}
                 </button>
               ))}
@@ -4594,7 +4594,7 @@ const AdminManagement = ({ onBack }) => {
             <input value={password} onChange={e => setPassword(e.target.value)}
               style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 15, fontFamily: "inherit", outline: "none" }}/>
             <button onClick={genPassword}
-              style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 12, padding: "0 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
+              style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "0 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
               🔀 Generar
             </button>
           </div>
@@ -4630,7 +4630,7 @@ const AdminManagement = ({ onBack }) => {
                   navigator.clipboard?.writeText(pwd);
                   alert(`Nueva contraseña: ${pwd}\n(Ya copiada al portapapeles)`);
                 }}
-                  style={{ background: t.accentAlpha, border: `1px solid rgba(30,155,191,0.3)`, borderRadius: 8, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.accent, fontSize: 14 }}>
+                  style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.3)`, borderRadius: 8, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.accent, fontSize: 14 }}>
                   🔄
                 </button>
                 <button onClick={() => remove(a.id)}
@@ -4845,7 +4845,7 @@ const AdminChangelog = ({ onBack }) => {
         <div style={{ fontSize: 20, fontWeight: 900, color: t.text }}>Historial de actualizaciones</div>
         {isSuperAdmin && (
           <button onClick={() => setShowAdd(s => !s)}
-            style={{ background: t.accentAlpha, border:`1.5px solid rgba(30,155,191,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
+            style={{ background: t.accentAlpha, border:`1.5px solid rgba(229,140,196,0.3)`, borderRadius:10, padding:"7px 14px", cursor:"pointer", color:t.accent, fontSize:12, fontWeight:700, fontFamily:"inherit" }}>
             {showAdd ? "Cancelar" : "+ Añadir"}
           </button>
         )}
@@ -4868,7 +4868,7 @@ const AdminChangelog = ({ onBack }) => {
       {!loading && entries.map((item, i) => (
         <div key={item.id} style={{ display: "flex", gap: 14, marginBottom: 16 }}>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-            <div style={{ width: 36, height: 36, borderRadius: 10, background: i === 0 ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: `1.5px solid ${i === 0 ? "rgba(30,155,191,0.4)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+            <div style={{ width: 36, height: 36, borderRadius: 10, background: i === 0 ? `linear-gradient(135deg, ${t.accent}, ${t.accentDim})` : t.bgCard, border: `1.5px solid ${i === 0 ? "rgba(229,140,196,0.4)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
               <span style={{ fontSize: 9, fontWeight: 800, color: i === 0 ? "white" : t.textSub }}>v{item.version}</span>
             </div>
             {i < entries.length - 1 && <div style={{ width: 1, flex: 1, background: t.border, marginTop: 6 }}/>}
@@ -5009,7 +5009,7 @@ const AdminApp = () => {
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 520, margin: "0 auto" }}>
-      <div style={{ padding: "52px 20px 18px", background: `linear-gradient(180deg, rgba(30,155,191,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
+      <div style={{ padding: "52px 20px 18px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {view !== "list" && (
@@ -5028,7 +5028,7 @@ const AdminApp = () => {
               ↻
             </button>
             <button onClick={() => { setView("notifications"); setUnreadNotifs(0); }}
-              style={{ background: view==="notifications"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="notifications"?"rgba(30,155,191,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="notifications"?t.accent:t.textSub, fontSize: 18, position: "relative" }}>
+              style={{ background: view==="notifications"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="notifications"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="notifications"?t.accent:t.textSub, fontSize: 18, position: "relative" }}>
               🔔
               {unreadNotifs > 0 && (
                 <div style={{ position: "absolute", top: -4, right: -4, background: "#e05a5a", borderRadius: 20, minWidth: 18, height: 18, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", fontSize: 10, fontWeight: 800, color: "white", border: `2px solid ${t.bg}` }}>
@@ -5037,11 +5037,11 @@ const AdminApp = () => {
               )}
             </button>
             <button onClick={() => setView("chat")}
-              style={{ background: view==="chat"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="chat"?"rgba(30,155,191,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="chat"?t.accent:t.textSub, fontSize: 18 }}>
+              style={{ background: view==="chat"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="chat"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="chat"?t.accent:t.textSub, fontSize: 18 }}>
               💬
             </button>
             <button onClick={() => setView("settings")}
-              style={{ background: view==="settings"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="settings"?"rgba(30,155,191,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="settings"?t.accent:t.textSub, fontSize: 18 }}>
+              style={{ background: view==="settings"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="settings"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="settings"?t.accent:t.textSub, fontSize: 18 }}>
               ⚙️
             </button>
             <button onClick={logout} style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
@@ -5173,7 +5173,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onLibrary, onErrors,
     <div style={{ overflowX: "auto", display: "flex", gap: 8, paddingBottom: 2, scrollbarWidth: "none" }}>
       {[["all","Todos"],["done","✅ Check-in"],["pending","⏳ Pendientes"],["active","🟢 Activos"],["inactive","⚫ Inactivos"],["az","A-Z"]].map(([val, lbl]) => (
         <button key={val} onClick={() => setFilter(val)}
-          style={{ background: filter===val ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter===val ? "rgba(30,155,191,0.3)" : t.border}`, borderRadius: 10, padding: "8px 14px", color: filter===val ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", transition: "all 0.15s", flexShrink: 0 }}>
+          style={{ background: filter===val ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter===val ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "8px 14px", color: filter===val ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", transition: "all 0.15s", flexShrink: 0 }}>
           {lbl}
         </button>
       ))}
@@ -5374,7 +5374,7 @@ const ADetail = ({ client, db, setDb, onDel }) => {
       <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 16, scrollbarWidth: "none", msOverflowStyle: "none" }}>
         {visibleTabs.map(t2 => (
           <button key={t2.id} onClick={()=>setTab(t2.id)}
-            style={{ background: tab===t2.id?t.accentAlpha:t.bgCard, border: `1.5px solid ${tab===t2.id?"rgba(30,155,191,0.3)":t.border}`, borderRadius: 10, padding: "9px 16px", color: tab===t2.id?t.accent:t.textSub, fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit", transition: "all 0.15s", flexShrink: 0 }}>
+            style={{ background: tab===t2.id?t.accentAlpha:t.bgCard, border: `1.5px solid ${tab===t2.id?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 10, padding: "9px 16px", color: tab===t2.id?t.accent:t.textSub, fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit", transition: "all 0.15s", flexShrink: 0 }}>
             {t2.label}
           </button>
         ))}
@@ -5454,7 +5454,7 @@ const AQuestionnaireTab = ({ client }) => {
 
   return (
     <div>
-      <div style={{ background: "linear-gradient(135deg, rgba(240,160,48,0.12), rgba(240,160,48,0.04))", border: "1.5px solid rgba(240,160,48,0.3)", borderRadius: 14, padding: "14px 16px", marginBottom: 16, display: "flex", alignItems: "center", gap: 12 }}>
+      <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 14, padding: "14px 16px", marginBottom: 16, display: "flex", alignItems: "center", gap: 12 }}>
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>📋 Cuestionario completado</div>
           <div style={{ fontSize: 12, color: t.textSub }}>Rellenado el {completedAt}</div>
@@ -5597,7 +5597,7 @@ const AEditProfile = ({ client, db, setDb }) => {
   return (
     <div>
       {/* Active/Inactive toggle */}
-      <div style={{ background: t.bgCard, border: `1.5px solid ${client.status === "active" ? "rgba(30,155,191,0.2)" : "rgba(224,90,90,0.2)"}`, borderRadius: 14, padding: "14px 18px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div style={{ background: t.bgCard, border: `1.5px solid ${client.status === "active" ? "rgba(229,140,196,0.2)" : "rgba(224,90,90,0.2)"}`, borderRadius: 14, padding: "14px 18px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
           <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Estado del cliente</div>
           <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>
@@ -5611,7 +5611,7 @@ const AEditProfile = ({ client, db, setDb }) => {
           setDb(p => ({ ...p, clients: p.clients.map(c => c.id === client.id ? {...c, status: newStatus} : c) }));
           await sb.upsert("clients", { id: client.id, user_id: client.userId || client.id, name: client.name, email: client.email, status: newStatus });
         }}
-          style={{ background: client.status === "active" ? t.dangerAlpha : t.accentAlpha, border: `1.5px solid ${client.status === "active" ? "rgba(224,90,90,0.3)" : "rgba(30,155,191,0.3)"}`, borderRadius: 10, padding: "8px 14px", cursor: "pointer", color: client.status === "active" ? t.danger : t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap" }}>
+          style={{ background: client.status === "active" ? t.dangerAlpha : t.accentAlpha, border: `1.5px solid ${client.status === "active" ? "rgba(224,90,90,0.3)" : "rgba(229,140,196,0.3)"}`, borderRadius: 10, padding: "8px 14px", cursor: "pointer", color: client.status === "active" ? t.danger : t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap" }}>
           {client.status === "active" ? "Desactivar" : "Activar"}
         </button>
       </div>
@@ -5627,7 +5627,7 @@ const AEditProfile = ({ client, db, setDb }) => {
           }
         </div>
         {resetDone && newPassword && (
-          <div style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+          <div style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
             <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, marginBottom: 6 }}>✅ NUEVA CONTRASEÑA GENERADA</div>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <span style={{ fontSize: 18, fontWeight: 900, color: t.text, fontFamily: "monospace", letterSpacing: "0.1em", flex: 1 }}>{newPassword}</span>
@@ -5654,7 +5654,7 @@ const AEditProfile = ({ client, db, setDb }) => {
         <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>GÉNERO</div>
         <div style={{ display: "flex", gap: 8 }}>
           <button type="button" onClick={() => setF(p => ({ ...p, gender: "male" }))}
-            style={{ flex: 1, background: f.gender === "male" ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.gender === "male" ? "rgba(30,155,191,0.3)" : t.border}`, borderRadius: 10, padding: "10px 10px", cursor: "pointer", color: f.gender === "male" ? t.accent : t.textSub, fontSize: 13, fontWeight: 700, fontFamily: "inherit" }}>
+            style={{ flex: 1, background: f.gender === "male" ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.gender === "male" ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "10px 10px", cursor: "pointer", color: f.gender === "male" ? t.accent : t.textSub, fontSize: 13, fontWeight: 700, fontFamily: "inherit" }}>
             ♂ Hombre
           </button>
           <button type="button" onClick={() => setF(p => ({ ...p, gender: "female" }))}
@@ -5780,7 +5780,7 @@ ${rawText.slice(0, 6000)}`
     <div style={{ marginBottom: 20 }}>
       {/* Collapsed trigger */}
       {phase === "idle" && (
-        <label style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(30,155,191,0.06)", border: `1.5px dashed rgba(30,155,191,0.25)`, borderRadius: 14, padding: "14px 18px", cursor: "pointer" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(229,140,196,0.06)", border: `1.5px dashed rgba(229,140,196,0.25)`, borderRadius: 14, padding: "14px 18px", cursor: "pointer" }}>
           <div style={{ width: 38, height: 38, borderRadius: 10, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
             <span style={{ fontSize: 20 }}>📄</span>
           </div>
@@ -5802,7 +5802,7 @@ ${rawText.slice(0, 6000)}`
 
       {/* Parsing */}
       {phase === "parsing" && (
-        <div style={{ background: t.bgCard, border: `1.5px solid rgba(30,155,191,0.25)`, borderRadius: 14, padding: "18px", textAlign: "center" }}>
+        <div style={{ background: t.bgCard, border: `1.5px solid rgba(229,140,196,0.25)`, borderRadius: 14, padding: "18px", textAlign: "center" }}>
           <div style={{ fontSize: 24, marginBottom: 8, animation: "pulse 1.2s infinite" }}>🤖</div>
           <div style={{ color: t.accent, fontSize: 14, fontWeight: 700 }}>Analizando con IA...</div>
           <div style={{ color: t.textSub, fontSize: 12, marginTop: 4 }}>Extrayendo ejercicios, series y repeticiones</div>
@@ -5819,7 +5819,7 @@ ${rawText.slice(0, 6000)}`
 
       {/* Preview */}
       {phase === "preview" && preview && (
-        <div style={{ background: t.bgCard, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 14, overflow: "hidden" }}>
+        <div style={{ background: t.bgCard, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 14, overflow: "hidden" }}>
           {/* Header */}
           <div style={{ padding: "14px 18px", borderBottom: `1px solid ${t.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
@@ -6080,7 +6080,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
 
       {/* Template selector overlay */}
       {showTplList && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(7,9,15,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
           <div style={{ maxWidth: 430, width: "100%", margin: "0 auto" }}>
             <button onClick={() => setShowTplList(false)}
               style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
@@ -6128,7 +6128,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {client.gender && (
               <button onClick={() => loadBaseRoutine(client.gender)} disabled={loadingBase}
-                style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
+                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20 }}>{client.gender === "female" ? "♀" : "♂"}</span>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 13, fontWeight: 800, color: t.accent }}>
@@ -6288,7 +6288,7 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
   });
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(7,9,15,0.94)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 16px 16px" }}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.94)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 16px 16px" }}>
       <div style={{ maxWidth: 430, width: "100%", margin: "0 auto", display: "flex", flexDirection: "column", flex: 1, overflow: "hidden" }}>
         <button onClick={onClose}
           style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 600, marginBottom: 14, padding: 0, alignSelf: "flex-start" }}>
@@ -6303,7 +6303,7 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
         {/* Muscle group filter */}
         <div style={{ display: "flex", gap: 4, overflowX: "auto", paddingBottom: 8, marginBottom: 10, scrollbarWidth: "none" }}>
           <button onClick={() => setMuscleFilter("all")}
-            style={{ background: muscleFilter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${muscleFilter === "all" ? "rgba(30,155,191,0.35)" : t.border}`, borderRadius: 8, padding: "7px 12px", cursor: "pointer", color: muscleFilter === "all" ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap", flexShrink: 0 }}>
+            style={{ background: muscleFilter === "all" ? t.accentAlpha : t.bgCard, border: `1.5px solid ${muscleFilter === "all" ? "rgba(229,140,196,0.35)" : t.border}`, borderRadius: 8, padding: "7px 12px", cursor: "pointer", color: muscleFilter === "all" ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", whiteSpace: "nowrap", flexShrink: 0 }}>
             Todos
           </button>
           {MUSCLE_GROUPS.map(mg => (
@@ -6463,14 +6463,14 @@ const EXERCISE_DB = [
 
 const MUSCLE_GROUPS = [
   { key: "pecho",   label: "🏋️ Pecho",  color: "#e05a5a" },
-  { key: "espalda", label: "💪 Espalda", color: "#5a8ae0" },
+  { key: "espalda", label: "💪 Espalda", color: "#e58cc4" },
   { key: "piernas", label: "🦵 Piernas", color: "#f0a030" },
   { key: "gluteos", label: "🍑 Glúteos", color: "#e05a8a" },
   { key: "hombro",  label: "💪 Hombro", color: "#a78bfa" },
-  { key: "brazo",   label: "💪 Brazo",  color: "#14b8a6" },
+  { key: "brazo",   label: "💪 Brazo",  color: "#c45a9e" },
   { key: "core",    label: "🧘 Core",   color: "#8ac942" },
-  { key: "cardio",  label: "🏃 Cardio", color: "#06b6d4" },
-  { key: "otro",    label: "💪 Otro",   color: "#6b8ea8" },
+  { key: "cardio",  label: "🏃 Cardio", color: "#e58cc4" },
+  { key: "otro",    label: "💪 Otro",   color: "#a8a8a8" },
 ];
 
 // ─── MacroCalculator — inline food picker ────────────────────────────────────
@@ -6510,7 +6510,7 @@ const MacroCalculator = ({ onAdd }) => {
   return (
     <div style={{ marginBottom: 10 }}>
       <button onClick={() => setOpen(o => !o)}
-        style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 10, padding: "7px 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", display: "flex", alignItems: "center", gap: 6 }}>
+        style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "7px 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", display: "flex", alignItems: "center", gap: 6 }}>
         🧮 {open ? "Cerrar calculadora" : "Calculadora de macros"}
       </button>
 
@@ -6998,7 +6998,7 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     <div>
       {/* Template selector overlay */}
       {showTplList && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(7,9,15,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
           <div style={{ maxWidth: 430, width: "100%", margin: "0 auto" }}>
             <button onClick={() => setShowTplList(false)}
               style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
@@ -7108,9 +7108,9 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
         });
 
         return (
-          <div key={meal.id} style={{ border: `1.5px solid ${isOpen ? "rgba(13,142,173,0.3)" : t.border}`, borderRadius: 14, marginBottom: 10, overflow: "hidden" }}>
+          <div key={meal.id} style={{ border: `1.5px solid ${isOpen ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 14, marginBottom: 10, overflow: "hidden" }}>
             {/* Meal header */}
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", background: isOpen ? "rgba(13,142,173,0.06)" : "transparent" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", background: isOpen ? "rgba(229,140,196,0.06)" : "transparent" }}>
               <button onClick={() => setOpenMeal(isOpen ? null : meal.id)}
                 style={{ flex: 1, background: "none", border: "none", cursor: "pointer", textAlign: "left", fontFamily: "inherit", display: "flex", alignItems: "center", gap: 10 }}>
                 <div style={{ color: isOpen ? t.accent : t.textDim, transition: "transform 0.2s", transform: isOpen ? "rotate(180deg)" : "none" }}><Icon n="down" s={15}/></div>
@@ -7414,7 +7414,7 @@ const ANotesTab = ({ client, notes, db, setDb }) => {
         <div style={{display:"flex",gap:6,marginBottom:12,flexWrap:"wrap"}}>
           {types.map(([val,lbl])=>(
             <button key={val} onClick={()=>setType(val)}
-              style={{background:type===val?t.accentAlpha:t.bgElevated,border:`1.5px solid ${type===val?"rgba(30,155,191,0.3)":t.border}`,borderRadius:8,padding:"7px 14px",cursor:"pointer",color:type===val?t.accent:t.textSub,fontSize:12,fontWeight:700,fontFamily:"inherit",transition:"all 0.15s"}}>
+              style={{background:type===val?t.accentAlpha:t.bgElevated,border:`1.5px solid ${type===val?"rgba(229,140,196,0.3)":t.border}`,borderRadius:8,padding:"7px 14px",cursor:"pointer",color:type===val?t.accent:t.textSub,fontSize:12,fontWeight:700,fontFamily:"inherit",transition:"all 0.15s"}}>
               {lbl}
             </button>
           ))}
@@ -7510,7 +7510,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
   return (
     <div>
       {prefilled && (
-        <Card style={{ marginBottom: 12, background: t.accentAlpha, border: "1.5px solid rgba(30,155,191,0.3)" }}>
+        <Card style={{ marginBottom: 12, background: t.accentAlpha, border: "1.5px solid rgba(229,140,196,0.3)" }}>
           <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 6 }}>📩 DESDE SOLICITUD</div>
           <div style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
             <strong>{prefilled.name}</strong>
@@ -7533,11 +7533,11 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
                 placeholder="Contraseña"/>
             </div>
             <button onClick={genPassword}
-              style={{background:t.accentAlpha,border:`1.5px solid rgba(30,155,191,0.3)`,borderRadius:12,padding:"0 14px",cursor:"pointer",color:t.accent,fontSize:12,fontWeight:700,fontFamily:"inherit",whiteSpace:"nowrap"}}>
+              style={{background:t.accentAlpha,border:`1.5px solid rgba(229,140,196,0.3)`,borderRadius:12,padding:"0 14px",cursor:"pointer",color:t.accent,fontSize:12,fontWeight:700,fontFamily:"inherit",whiteSpace:"nowrap"}}>
               🔀 Generar
             </button>
             <button onClick={copyPassword} disabled={!f.password}
-              style={{background:copied?t.accentAlpha:t.bgElevated,border:`1.5px solid ${copied?"rgba(30,155,191,0.3)":t.border}`,borderRadius:12,padding:"0 14px",cursor:f.password?"pointer":"not-allowed",color:copied?t.accent:t.textSub,fontSize:12,fontWeight:700,fontFamily:"inherit",opacity:f.password?1:0.4,whiteSpace:"nowrap"}}>
+              style={{background:copied?t.accentAlpha:t.bgElevated,border:`1.5px solid ${copied?"rgba(229,140,196,0.3)":t.border}`,borderRadius:12,padding:"0 14px",cursor:f.password?"pointer":"not-allowed",color:copied?t.accent:t.textSub,fontSize:12,fontWeight:700,fontFamily:"inherit",opacity:f.password?1:0.4,whiteSpace:"nowrap"}}>
               {copied ? "✓ Copiada" : "📋 Copiar"}
             </button>
           </div>
@@ -7561,7 +7561,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
               {[["training", "💪", "Solo entreno"], ["nutrition", "🥗", "Solo nutrición"], ["full", "⭐", "Completo"]].map(([val, em, lbl]) => (
                 <button key={val} onClick={() => setF(p => ({ ...p, service_type: val }))}
-                  style={{ background: f.service_type === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.service_type === val ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", color: f.service_type === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                  style={{ background: f.service_type === val ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.service_type === val ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "10px 4px", cursor: "pointer", color: f.service_type === val ? t.accent : t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
                   <span style={{ fontSize: 18 }}>{em}</span>
                   {lbl}
                 </button>
@@ -7601,7 +7601,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
 // ─── ClientQuestionnaire helpers (defined OUTSIDE to avoid remount on each keystroke) ───
 const QChipBtn = ({ active, onClick, children, color }) => (
   <button type="button" onClick={onClick}
-    style={{ background: active ? (color ? `${color}22` : t.accentAlpha) : t.bgElevated, border: `1.5px solid ${active ? (color || "rgba(30,155,191,0.4)") : t.border}`, borderRadius: 10, padding: "10px 14px", cursor: "pointer", color: active ? (color || t.accent) : t.textSub, fontSize: 13, fontWeight: 700, fontFamily: "inherit", flex: 1, minWidth: 0 }}>
+    style={{ background: active ? (color ? `${color}22` : t.accentAlpha) : t.bgElevated, border: `1.5px solid ${active ? (color || "rgba(229,140,196,0.4)") : t.border}`, borderRadius: 10, padding: "10px 14px", cursor: "pointer", color: active ? (color || t.accent) : t.textSub, fontSize: 13, fontWeight: 700, fontFamily: "inherit", flex: 1, minWidth: 0 }}>
     {children}
   </button>
 );
@@ -7843,7 +7843,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6, marginBottom: 16 }}>
             {[1,2,3,4,5,6,7,8,9,10].map(n => (
               <button key={n} type="button" onClick={() => set("commitment", String(n))}
-                style={{ background: a.commitment === String(n) ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${a.commitment === String(n) ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 10, padding: "12px 0", cursor: "pointer", color: a.commitment === String(n) ? t.accent : t.textSub, fontSize: 15, fontWeight: 800, fontFamily: "inherit" }}>
+                style={{ background: a.commitment === String(n) ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${a.commitment === String(n) ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 10, padding: "12px 0", cursor: "pointer", color: a.commitment === String(n) ? t.accent : t.textSub, fontSize: 15, fontWeight: 800, fontFamily: "inherit" }}>
                 {n}
               </button>
             ))}
@@ -7917,21 +7917,21 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", display: "flex", flexDirection: "column" }}>
       {/* Header */}
-      <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(240,160,48,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
+      <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.10) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
         <button onClick={onBack} style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:14, padding:0 }}>
           <Icon n="back" s={16}/> Salir (se guarda automáticamente)
         </button>
         <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.02em", marginBottom: 4 }}>📋 Cuestionario inicial</div>
         <div style={{ fontSize: 13, color: t.textSub, marginBottom: 16 }}>Sección {step + 1} de {totalSteps} · {current.icon} {current.title}</div>
         <div style={{ height: 6, background: t.bgElevated, borderRadius: 3, overflow: "hidden" }}>
-          <div style={{ height: "100%", width: `${progress}%`, background: "linear-gradient(90deg, #f0a030, #c07818)", transition: "width 0.3s" }}/>
+          <div style={{ height: "100%", width: `${progress}%`, background: "linear-gradient(90deg, #e58cc4, #c45a9e)", transition: "width 0.3s" }}/>
         </div>
       </div>
 
       {/* Questions */}
       <div style={{ flex: 1, padding: "20px 20px 16px", overflowY: "auto" }}>
         {showRestoreMsg && (
-          <div style={{ background: "linear-gradient(135deg, rgba(30,155,191,0.12), rgba(30,155,191,0.04))", border: "1.5px solid rgba(30,155,191,0.3)", borderRadius: 12, padding: "12px 14px", marginBottom: 16, display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 12, padding: "12px 14px", marginBottom: 16, display: "flex", alignItems: "flex-start", gap: 10 }}>
             <span style={{ fontSize: 18, flexShrink: 0 }}>💾</span>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 13, fontWeight: 700, color: t.text, marginBottom: 2 }}>Continuando donde lo dejaste</div>
@@ -7956,7 +7956,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
           </button>
         )}
         <button onClick={next} disabled={saving}
-          style={{ flex: 1, background: "linear-gradient(135deg, #f0a030, #c07818)", border: "none", borderRadius: 12, padding: "13px 20px", cursor: saving ? "not-allowed" : "pointer", color: "white", fontSize: 14, fontWeight: 800, fontFamily: "inherit", opacity: saving ? 0.6 : 1, boxShadow: "0 4px 14px rgba(240,160,48,0.3)" }}>
+          style={{ flex: 1, background: "linear-gradient(135deg, #e58cc4, #c45a9e)", border: "none", borderRadius: 12, padding: "13px 20px", cursor: saving ? "not-allowed" : "pointer", color: "white", fontSize: 14, fontWeight: 800, fontFamily: "inherit", opacity: saving ? 0.6 : 1, boxShadow: "0 4px 14px rgba(229,140,196,0.3)" }}>
           {saving ? "Guardando..." : step === totalSteps - 1 ? "✓ Finalizar cuestionario" : "Siguiente →"}
         </button>
       </div>
@@ -8010,7 +8010,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "0 0 40px" }}>
-      <div style={{ padding: "52px 20px 24px", background: `linear-gradient(180deg, rgba(30,155,191,0.1) 0%, transparent 100%)` }}>
+      <div style={{ padding: "52px 20px 24px", background: `linear-gradient(180deg, rgba(229,140,196,0.1) 0%, transparent 100%)` }}>
         <div style={{ fontSize: 26, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 6 }}>
           ¡Bienvenido, {client.name.split(" ")[0]}! 👋
         </div>
@@ -8027,7 +8027,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
             <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>GÉNERO *</div>
             <div style={{ display: "flex", gap: 8 }}>
               <button type="button" onClick={() => setF(p => ({ ...p, gender: "male" }))}
-                style={{ flex: 1, background: f.gender === "male" ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.gender === "male" ? "rgba(30,155,191,0.3)" : t.border}`, borderRadius: 10, padding: "14px 10px", cursor: "pointer", color: f.gender === "male" ? t.accent : t.textSub, fontSize: 14, fontWeight: 700, fontFamily: "inherit" }}>
+                style={{ flex: 1, background: f.gender === "male" ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${f.gender === "male" ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "14px 10px", cursor: "pointer", color: f.gender === "male" ? t.accent : t.textSub, fontSize: 14, fontWeight: 700, fontFamily: "inherit" }}>
                 ♂ Hombre
               </button>
               <button type="button" onClick={() => setF(p => ({ ...p, gender: "female" }))}
@@ -8187,7 +8187,7 @@ const BtnGroup = ({ label, options, value, onChange, multi = false }) => (
               onChange(on ? cur.filter(x => x !== opt) : [...cur, opt]);
             } else { onChange(opt); }
           }}
-            style={{ background: on ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${on ? "rgba(30,155,191,0.4)" : t.border}`, borderRadius: 20, padding: "9px 15px", color: on ? t.accent : t.textSub, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", transition: "all 0.15s", letterSpacing: "0.01em" }}>
+            style={{ background: on ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${on ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 20, padding: "9px 15px", color: on ? t.accent : t.textSub, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", transition: "all 0.15s", letterSpacing: "0.01em" }}>
             {opt}
           </button>
         );
@@ -8506,7 +8506,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       )}
 
       {saving && uploadProgress && (
-        <div style={{ background: t.accentAlpha, border: `1px solid rgba(30,155,191,0.25)`, borderRadius: 10, padding: "11px 14px", marginBottom: 14, color: t.accent, fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.25)`, borderRadius: 10, padding: "11px 14px", marginBottom: 14, color: t.accent, fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ animation: "spin 1s linear infinite", display: "inline-block" }}>⏳</span>
           {uploadProgress}
         </div>
@@ -8692,7 +8692,7 @@ const CTracking = ({ client, db, setDb }) => {
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {thisWeekWin.open && (
               <button onClick={() => { setSelectedWeek(thisWeekKey); setOpenWeek(thisWeekKey); }}
-                style={{ background: t.accentAlpha, border: `1.5px solid rgba(30,155,191,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
+                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20 }}>📅</span>
                 <div>
                   <div style={{ fontSize: 14, fontWeight: 800, color: t.accent }}>Esta semana</div>
@@ -8756,10 +8756,10 @@ const CTracking = ({ client, db, setDb }) => {
         const weekLabel = seqNum ? `Semana ${seqNum} · ${range}` : range;
 
         return (
-          <div key={weekKey} style={{ borderRadius: 16, border: `1.5px solid ${isOpen ? "rgba(30,155,191,0.35)" : done ? "rgba(30,155,191,0.18)" : t.border}`, background: t.bgCard, marginBottom: 10, overflow: "hidden" }}>
+          <div key={weekKey} style={{ borderRadius: 16, border: `1.5px solid ${isOpen ? "rgba(229,140,196,0.35)" : done ? "rgba(229,140,196,0.18)" : t.border}`, background: t.bgCard, marginBottom: 10, overflow: "hidden" }}>
             <button onClick={() => setOpenWeek(isOpen ? null : weekKey)}
               style={{ width: "100%", background: "none", border: "none", cursor: "pointer", padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, fontFamily: "inherit", textAlign: "left" }}>
-              <div style={{ width: 42, height: 42, borderRadius: 12, background: done ? "rgba(30,155,191,0.15)" : t.bgElevated, border: `1.5px solid ${done ? "rgba(30,155,191,0.35)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 18 }}>
+              <div style={{ width: 42, height: 42, borderRadius: 12, background: done ? "rgba(229,140,196,0.15)" : t.bgElevated, border: `1.5px solid ${done ? "rgba(229,140,196,0.35)" : t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 18 }}>
                 {done ? "✅" : isThisWeek ? "📝" : "⬜"}
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -8926,12 +8926,12 @@ class ErrorBoundary extends React.Component {
   }
   render() {
     if (this.state.hasError) return (
-      <div style={{ minHeight: "100vh", background: "#07090f", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <div style={{ minHeight: "100vh", background: "#0a0a0a", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
         <div style={{ fontSize: 40, marginBottom: 16 }}>⚠️</div>
         <div style={{ fontSize: 18, fontWeight: 800, color: "#edf2f7", marginBottom: 8 }}>Algo salió mal</div>
-        <div style={{ fontSize: 14, color: "#6b8ea8", marginBottom: 24, textAlign: "center" }}>La app encontró un error inesperado.</div>
+        <div style={{ fontSize: 14, color: "#a8a8a8", marginBottom: 24, textAlign: "center" }}>La app encontró un error inesperado.</div>
         <button onClick={() => window.location.reload()}
-          style={{ background: "linear-gradient(135deg, #1E9BBF, #14708a)", color: "white", border: "none", borderRadius: 12, padding: "13px 24px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+          style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 12, padding: "13px 24px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
           Recargar app
         </button>
       </div>
@@ -8942,24 +8942,24 @@ class ErrorBoundary extends React.Component {
 
 // ─── LOADING SCREEN ───────────────────────────────────────────────────────────
 const LoadingScreen = ({ retry, error }) => (
-  <div style={{ minHeight: "100vh", background: "#07090f", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
-    <div style={{ width: 72, height: 72, borderRadius: 20, background: "linear-gradient(135deg, #1E9BBF, #0d5f75)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(30,155,191,0.35)", marginBottom: 20 }}>
+  <div style={{ minHeight: "100vh", background: "#0a0a0a", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+    <div style={{ width: 72, height: 72, borderRadius: 20, background: "linear-gradient(135deg, #e58cc4, #9e3d7d)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(229,140,196,0.35)", marginBottom: 20 }}>
       <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
         <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
         <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
       </svg>
     </div>
-    <div style={{ fontSize: 24, fontWeight: 900, color: "#1E9BBF", letterSpacing: "-0.02em", marginBottom: 8 }}>Glute Factoryy</div>
+    <div style={{ fontSize: 24, fontWeight: 900, color: "#e58cc4", letterSpacing: "-0.02em", marginBottom: 8 }}>Glute Factoryy</div>
     {error ? (
       <>
         <div style={{ fontSize: 14, color: "#e05a5a", marginBottom: 20, textAlign: "center" }}>No se pudo conectar. Revisa tu conexión.</div>
         <button onClick={retry}
-          style={{ background: "linear-gradient(135deg, #1E9BBF, #14708a)", color: "white", border: "none", borderRadius: 12, padding: "13px 24px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+          style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 12, padding: "13px 24px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
           Reintentar
         </button>
       </>
     ) : (
-      <div style={{ fontSize: 14, color: "#6b8ea8", animation: "pulse 1.5s infinite" }}>Conectando...</div>
+      <div style={{ fontSize: 14, color: "#a8a8a8", animation: "pulse 1.5s infinite" }}>Conectando...</div>
     )}
   </div>
 );
