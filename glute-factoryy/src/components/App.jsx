@@ -541,25 +541,11 @@ const GlobalStyles = () => (
 // ─── LOGO ─────────────────────────────────────────────────────────────────────
 const GFLogo = ({ size = "md" }) => {
   if (size === "sm") return (
-    <span style={{ fontSize: 13, fontWeight: 800, color: t.accent, letterSpacing: "-0.01em" }}>
-      Glute Factoryy
-    </span>
+    <img src="/logo-mini.svg" alt="GluteFactoryy" style={{ height: 26, width: "auto", display: "block" }} />
   );
-
-  // lg / md — full logo with icon
-  const scale = size === "lg" ? 1 : 0.8;
+  const w = size === "lg" ? 260 : 200;
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-      <div style={{ width: Math.round(72*scale), height: Math.round(72*scale), borderRadius: Math.round(20*scale), background: "linear-gradient(135deg, #e58cc4, #9e3d7d)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(229,140,196,0.35)" }}>
-        <svg width={Math.round(42*scale)} height={Math.round(42*scale)} viewBox="0 0 42 42" fill="none">
-          <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
-          <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-        </svg>
-      </div>
-      <div style={{ fontSize: Math.round(32*scale), fontWeight: 900, color: t.accent, letterSpacing: "-0.03em", lineHeight: 1 }}>
-        Glute Factoryy
-      </div>
-    </div>
+    <img src="/logo.svg" alt="GluteFactoryy" style={{ width: w, maxWidth: "80vw", height: "auto", display: "block" }} />
   );
 };
 
@@ -923,15 +909,7 @@ const Login = () => {
         {/* Logo block */}
         <div style={{ textAlign: "center", marginBottom: 44 }}>
           <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-            {/* App icon - opción 2: pulso + flecha */}
-            <div style={{ width: 72, height: 72, borderRadius: 20, background: `linear-gradient(135deg, #e58cc4, #9e3d7d)`, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 8px 32px rgba(229,140,196,0.35)`, marginBottom: 4 }}>
-              <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
-                <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
-                <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </div>
-            {/* Single line name */}
-            <div style={{ fontSize: 32, fontWeight: 900, color: t.accent, letterSpacing: "-0.03em", lineHeight: 1 }}>Glute Factoryy</div>
+            <img src="/logo.svg" alt="GluteFactoryy" style={{ width: 260, maxWidth: "80vw", height: "auto", display: "block" }} />
             <div style={{ color: t.textSub, fontSize: 13, fontWeight: 500, marginTop: 4 }}>Plataforma de seguimiento personalizado</div>
           </div>
         </div>
