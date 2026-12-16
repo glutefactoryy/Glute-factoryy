@@ -1795,7 +1795,7 @@ const CRoutine = ({ routine }) => {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{day.name}</div>
               <div style={{ fontSize: 12, color: t.textSub, marginTop: 3 }}>
-                {exercises.length} ejercicios
+                {asArray(day.exercises).filter(Boolean).length} ejercicios
                 {day.coachTip ? " · 💡 Recomendaciones" : ""}
               </div>
             </div>
@@ -5048,7 +5048,7 @@ const AdminApp = () => {
   const del = async id => {
     if (!confirm("¿Eliminar a esta clienta? Se borrarán también sus reportes, pagos, mensajes, dieta, rutina y fotos. Esta acción no se puede deshacer.")) return;
     // Borra primero todo lo asociado para no dejar huérfanos
-    const tables = ["checkins", "client_messages", "payment_history", "client_subscriptions", "client_questionnaires", "coach_notes", "weight_entries", "client_data"];
+    const tables = ["checkins", "client_messages", "payment_history", "payment_notifications_sent", "client_subscriptions", "client_questionnaires", "coach_notes", "weight_entries", "client_data"];
     for (const table of tables) {
       const okT = await sb.remove(table, "client_id", id);
       if (!okT) { alert(sbErr("No se pudo eliminar todo de la clienta")); return; }
@@ -5132,7 +5132,7 @@ const AdminApp = () => {
               style={{ background: view==="settings"?t.accentAlpha:t.bgElevated, border: `1px solid ${view==="settings"?"rgba(229,140,196,0.3)":t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: view==="settings"?t.accent:t.textSub, fontSize: 18 }}>
               ⚙️
             </button>
-            <button onClick={logout} style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
+            <button onClick={logout} aria-label="Cerrar sesión" title="Cerrar sesión" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
               <Icon n="logout" s={17}/>
             </button>
           </div>
@@ -5871,19 +5871,22 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
     if (!r.pdf_url) return;
     if (!confirm("¿Quitar el PDF de rutina asignado? La clienta dejará de verlo.")) return;
     setPdfError("");
+    const oldUrl = r.pdf_url;
+    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = r;
+    // Primero guardar sin PDF; si falla, el enlace sigue válido (no romperlo)
+    const ok = await persistRoutine({ ...rest, days: rest.days || [] });
+    if (!ok) return;
+    // Después, borrar el objeto de Storage (best effort: un huérfano es mejor que un enlace roto)
     try {
       const marker = "/storage/v1/object/public/checkin-photos/";
-      const idx = String(r.pdf_url).indexOf(marker);
+      const idx = String(oldUrl).indexOf(marker);
       if (idx >= 0) {
-        const path = r.pdf_url.slice(idx + marker.length);
-        const delRes = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        const path = oldUrl.slice(idx + marker.length);
+        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
           method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
         }, 30000);
-        if (!delRes.ok) { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la rutina."); return; }
       }
-    } catch { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la rutina."); return; }
-    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = r;
-    await persistRoutine({ ...rest, days: rest.days || [] });
+    } catch {}
   };
   const addDay = () => setR(r=>({...r,days:[...r.days,{id:`d${Date.now()}`,name:"Nuevo Día",coachTip:"",exercises:[]}]}));
   const rmDay  = i => setR(r=>({...r,days:r.days.filter((_,j)=>j!==i)}));
@@ -6718,21 +6721,23 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     if (!d.pdf_url) return;
     if (!confirm("¿Quitar el PDF de dieta asignado? La clienta dejará de verlo.")) return;
     setPdfError("");
-    // Best effort: borrar el objeto de Storage
+    const oldUrl = d.pdf_url;
+    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = d;
+    // Primero guardar sin PDF; si falla, el enlace sigue válido (no romperlo)
+    const ok = await persistDiet({ ...rest, meals: rest.meals || [] });
+    if (!ok) return;
+    // Después, borrar el objeto de Storage (best effort)
     try {
       const marker = "/storage/v1/object/public/checkin-photos/";
-      const idx = String(d.pdf_url).indexOf(marker);
+      const idx = String(oldUrl).indexOf(marker);
       if (idx >= 0) {
-        const path = d.pdf_url.slice(idx + marker.length);
-        const delRes = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+        const path = oldUrl.slice(idx + marker.length);
+        await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
           method: "DELETE",
           headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
         }, 30000);
-        if (!delRes.ok) { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la dieta."); return; }
       }
-    } catch { setPdfError("No se pudo borrar el PDF del almacenamiento; no se ha quitado de la dieta."); return; }
-    const { pdf_url, pdf_name, pdf_uploaded_at, ...rest } = d;
-    await persistDiet({ ...rest, meals: rest.meals || [] });
+    } catch {}
   };
 
   // Create meal with default 3 sections: protein / carb / fat
@@ -8499,16 +8504,16 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       // Sync weight
       if (form.weight && isFinite(parseNum(form.weight))) {
         const w = parseNum(form.weight);
-        const today = localToday();
+        const weightDate = isValidDateStr(form.date) ? form.date : localToday();
         setDb(p => ({
           ...p,
           weightHistory: {
             ...p.weightHistory,
-            [client.id]: [...(p.weightHistory[client.id] || []).filter(e => e.date !== today), { date: today, weight: w }]
+            [client.id]: [...(p.weightHistory[client.id] || []).filter(e => e.date !== weightDate), { date: weightDate, weight: w }]
               .sort((a, b) => a.date.localeCompare(b.date)),
           }
         }));
-        const wRes = await saveWeightEntry(client.id, today, w);
+        const wRes = await saveWeightEntry(client.id, weightDate, w);
         if (!wRes) alert("Reporte guardado, pero el peso no se pudo guardar en tu historial de peso.");
       }
 
@@ -9180,7 +9185,7 @@ export default function App() {
         sb.select("checkins", "?select=*&order=week_number.desc"),
         sb.select("client_subscriptions", "?select=*"),
       ]);
-      if (!Array.isArray(clients)) throw new Error(sbErr("No se pudo cargar la base de datos"));
+      if (![clients, weights, notes, clientData, checkins, subscriptions].every(Array.isArray)) throw new Error(sbErr("No se pudo cargar la base de datos completa"));
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
       if (Array.isArray(subscriptions)) setSubscriptions(subscriptions);
       await loadCustomFoods();
