@@ -1466,7 +1466,7 @@ const ClientApp = () => {
 
   // Client settings — change password
   if (showSettings) return (
-    <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "52px 20px 40px" }}>
+    <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 40px" }}>
       <button onClick={() => setShowSettings(false)} style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
         <Icon n="back" s={16}/> Volver
       </button>
@@ -1501,7 +1501,7 @@ const ClientApp = () => {
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", display: "flex", flexDirection: "column" }}>
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: "calc(90px + env(safe-area-inset-bottom, 0px))" }}>
-        <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}`, marginBottom: 4 }}>
+        <div style={{ padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}`, marginBottom: 4 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>
@@ -5260,20 +5260,20 @@ const AdminApp = () => {
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 520, margin: "0 auto" }}>
-      <div style={{ padding: "52px 20px 18px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
+      <div style={{ padding: "calc(env(safe-area-inset-top, 0px) + 16px) 16px 18px", background: `linear-gradient(180deg, rgba(229,140,196,0.08) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
             {view !== "list" && (
               <button onClick={() => setView(parentView)} aria-label="Volver" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, minWidth: 44, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub, marginRight: 4, flexShrink: 0 }}>
                 <Icon n="back" s={17}/>
               </button>
             )}
-            <div>
+            <div style={{ minWidth: 0 }}>
               {view === "list" && <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>}
-              <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "38vw" }}>{viewTitle()}</div>
+              <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>{viewTitle()}</div>
             </div>
           </div>
-          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+          <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
             <button onClick={() => loadFromSupabase()} disabled={syncing} aria-label="Actualizar datos"
               style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: syncing ? "default" : "pointer", color: syncing ? t.accent : t.textSub, fontSize: 16 }}>
               ↻
@@ -6238,7 +6238,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
 
       {/* Template selector overlay */}
       {showTplList && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 20px 20px", overflow: "auto" }}>
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.92)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 20px", overflow: "auto" }}>
           <div style={{ maxWidth: 430, width: "100%", margin: "0 auto" }}>
             <button onClick={() => setShowTplList(false)}
               style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:20, padding:0 }}>
@@ -6488,7 +6488,7 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
   });
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.94)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "40px 16px 16px" }}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(10,10,10,0.94)", zIndex: 1000, display: "flex", flexDirection: "column", padding: "calc(env(safe-area-inset-top, 0px) + 20px) 16px 16px" }}>
       <div style={{ maxWidth: 430, width: "100%", margin: "0 auto", display: "flex", flexDirection: "column", flex: 1, overflow: "hidden" }}>
         <button onClick={onClose}
           style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 600, marginBottom: 14, padding: 0, alignSelf: "flex-start" }}>
@@ -7923,7 +7923,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", display: "flex", flexDirection: "column" }}>
       {/* Header */}
-      <div style={{ padding: "52px 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.10) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
+      <div style={{ padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 20px", background: `linear-gradient(180deg, rgba(229,140,196,0.10) 0%, transparent 100%)`, borderBottom: `1px solid ${t.border}` }}>
         <button onClick={onBack} style={{ display:"flex", alignItems:"center", gap:8, background:"none", border:"none", cursor:"pointer", color:t.textSub, fontFamily:"inherit", fontSize:13, fontWeight:600, marginBottom:14, padding:0 }}>
           <Icon n="back" s={16}/> Salir (se guarda automáticamente)
         </button>
@@ -8031,7 +8031,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "0 0 40px" }}>
-      <div style={{ padding: "52px 20px 24px", background: `linear-gradient(180deg, rgba(229,140,196,0.1) 0%, transparent 100%)` }}>
+      <div style={{ padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 24px", background: `linear-gradient(180deg, rgba(229,140,196,0.1) 0%, transparent 100%)` }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
           <div style={{ fontSize: 26, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 6 }}>
             {client.gender === "male" ? "¡Bienvenido" : client.gender === "female" ? "¡Bienvenida" : "¡Hola"}, {(client.name || "").split(" ")[0]}! 👋
@@ -9409,7 +9409,7 @@ export default function App() {
       <Ctx.Provider value={{ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customFoods, loadCustomFoods, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }}>
         <GlobalStyles/>
         {(loadError || secondaryErrors.length > 0) && (
-          <div role="alert" style={{ position: "sticky", top: 0, zIndex: 200, background: "rgba(224,90,90,0.16)", borderBottom: "1.5px solid rgba(224,90,90,0.4)", color: "#ffb3b3", padding: "10px 16px", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div role="alert" style={{ position: "sticky", top: 0, zIndex: 200, background: "rgba(224,90,90,0.16)", borderBottom: "1.5px solid rgba(224,90,90,0.4)", color: "#ffb3b3", padding: "calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <span>{loadError
               ? "⚠️ No se pudieron cargar los datos. Puede que veas información desactualizada."
               : `⚠️ No se pudo cargar: ${secondaryErrors.join(", ")}.`}</span>
