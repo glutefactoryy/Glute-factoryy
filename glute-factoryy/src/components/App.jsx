@@ -384,7 +384,14 @@ const checkRenewalNotifications = async (subs, clients) => {
 const mapCheckinRow = r => {
   // Parse external factors from comment if stored there
   let comment = r.comment || "";
-  let externalFactors = r.external_factors || [];
+  // external_factors: antiguo = array de factores; nuevo = { v:2, factors:[], report:{...} }
+  let report = null;
+  let externalFactors = [];
+  if (Array.isArray(r.external_factors)) externalFactors = r.external_factors;
+  else if (r.external_factors && typeof r.external_factors === "object") {
+    externalFactors = Array.isArray(r.external_factors.factors) ? r.external_factors.factors : [];
+    report = r.external_factors.report || null;
+  }
   if (!externalFactors.length && comment.includes("[Factores:")) {
     const match = comment.match(/\[Factores: ([^\]]+)\]/);
     if (match) {
@@ -407,6 +414,7 @@ const mapCheckinRow = r => {
     trainingFeel: r.training_feel || "",
     discomfort: r.discomfort || "",
     externalFactors,
+    report,
     comment,
     weekNum: r.week_number,
     savedAt: r.saved_at,
@@ -810,11 +818,6 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const [remember, setRemember] = useState(true);
   const [autoTried, setAutoTried] = useState(false);
-  const [showRequest, setShowRequest] = useState(false);
-  const [reqForm, setReqForm] = useState({ name: "", instagram: "", phone: "", message: "" });
-  const [reqSending, setReqSending] = useState(false);
-  const [reqSent, setReqSent] = useState(false);
-  const [reqErr, setReqErr] = useState("");
 
   // On mount: try to restore saved credentials and auto-login
   useEffect(() => {
@@ -903,76 +906,11 @@ const Login = () => {
           </Btn>
         </Card>
 
-        {/* Solicitar acceso */}
-        {!showRequest ? (
-          <button onClick={() => { setShowRequest(true); setReqSent(false); setReqErr(""); }}
-            style={{ width: "100%", marginTop: 14, background: "transparent", border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: "14px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 700 }}>
-            📩 Solicitar acceso al team GluteFactoryy
-          </button>
-        ) : (
-          <Card style={{ marginTop: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-              <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>📩 Solicitar acceso</div>
-              <button onClick={() => setShowRequest(false)}
-                style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, fontSize: 16, fontFamily: "inherit", padding: 0 }}>✕</button>
-            </div>
-
-            {reqSent ? (
-              <div style={{ textAlign: "center", padding: "16px 8px" }}>
-                <div style={{ fontSize: 36, marginBottom: 8 }}>✅</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 6 }}>¡Solicitud enviada!</div>
-                <div style={{ fontSize: 12, color: t.textSub, lineHeight: 1.5 }}>
-                  Te contactaremos pronto para crear tu cuenta y darte acceso a la app.
-                </div>
-                <button onClick={() => { setShowRequest(false); setReqSent(false); setReqForm({ name: "", instagram: "", phone: "", message: "" }); }}
-                  style={{ marginTop: 14, background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 18px", cursor: "pointer", color: t.text, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
-                  Cerrar
-                </button>
-              </div>
-            ) : (
-              <>
-                <Field label="NOMBRE Y APELLIDOS" value={reqForm.name} onChange={v => setReqForm(p => ({ ...p, name: v }))}/>
-                <Field label="INSTAGRAM (CON O SIN @)" value={reqForm.instagram} onChange={v => setReqForm(p => ({ ...p, instagram: v }))}/>
-                <Field label="TELÉFONO" value={reqForm.phone} onChange={v => setReqForm(p => ({ ...p, phone: v }))} type="tel"/>
-                <Field label="MENSAJE (OPCIONAL)" value={reqForm.message} onChange={v => setReqForm(p => ({ ...p, message: v }))} multiline rows={3} placeholder="¿Algo que quieras contarnos?"/>
-
-                {reqErr && (
-                  <div style={{ background: t.dangerAlpha, border: `1px solid rgba(224,90,90,0.2)`, borderRadius: 10, padding: "10px 12px", marginBottom: 12, color: t.danger, fontSize: 12, fontWeight: 600 }}>
-                    {reqErr}
-                  </div>
-                )}
-
-                <Btn onClick={async () => {
-                  if (!reqForm.name.trim()) { setReqErr("Pon tu nombre"); return; }
-                  if (!reqForm.instagram.trim() && !reqForm.phone.trim()) { setReqErr("Pon al menos Instagram o teléfono"); return; }
-                  setReqErr("");
-                  setReqSending(true);
-                  try {
-                    const reqRes = await sb.insert("access_requests", {
-                      name: reqForm.name.trim(),
-                      instagram: reqForm.instagram.trim().replace(/^@/, ""),
-                      phone: reqForm.phone.trim(),
-                      message: reqForm.message.trim() || null,
-                      status: "pending",
-                    });
-                    if (!reqRes) throw new Error(sbErr("No se pudo enviar la solicitud"));
-                    // Notify all admins
-                    await notifyAllAdmins(null, "request",
-                      "📩 Nueva solicitud de acceso",
-                      `${reqForm.name.trim()} ha solicitado acceso a la app.`,
-                      "request", null);
-                    setReqSent(true);
-                  } catch (e) {
-                    setReqErr("No se pudo enviar la solicitud. Inténtalo de nuevo.");
-                  }
-                  setReqSending(false);
-                }} disabled={reqSending} full>
-                  {reqSending ? "Enviando..." : "Enviar solicitud"}
-                </Btn>
-              </>
-            )}
-          </Card>
-        )}
+        {/* Solicitar acceso — formulario externo Tally */}
+        <a href="https://tally.so/r/0VEk5A" target="_blank" rel="noopener noreferrer"
+          style={{ display: "block", width: "100%", marginTop: 14, background: "transparent", border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: "14px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 700, textAlign: "center", textDecoration: "none", boxSizing: "border-box" }}>
+          📩 Solicitar acceso al team GluteFactoryy
+        </a>
 
         {/* Demo block removed — credentials managed by admin only */}
         <div style={{ textAlign: "center", marginTop: 20 }}>
@@ -7967,8 +7905,109 @@ const BtnGroup = ({ label, options, value, onChange, multi = false }) => (
   </div>
 );
 
+
+// ─── QuickField: botones con respuestas predeterminadas o escribir ───────────
+const QuickField = ({ label, options, value, onChange, placeholder = "Escribe tu respuesta..." }) => {
+  const isCustom = !!value && !options.includes(value);
+  const [writing, setWriting] = useState(isCustom);
+  const showInput = writing || isCustom;
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>{label}</div>
+      <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+        {options.map(opt => {
+          const on = !showInput && value === opt;
+          return (
+            <button key={opt} onClick={() => { setWriting(false); onChange(opt); }}
+              style={{ background: on ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${on ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 20, padding: "9px 15px", color: on ? t.accent : t.textSub, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", transition: "all 0.15s" }}>
+              {opt}
+            </button>
+          );
+        })}
+        <button onClick={() => { setWriting(true); if (!isCustom) onChange(""); }}
+          style={{ background: showInput ? t.accentAlpha : t.bgElevated, border: `1.5px dashed ${showInput ? "rgba(229,140,196,0.4)" : t.border}`, borderRadius: 20, padding: "9px 15px", color: showInput ? t.accent : t.textSub, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+          Escribir…
+        </button>
+      </div>
+      {showInput && (
+        <input value={isCustom || writing ? (value || "") : ""} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+          style={{ width: "100%", marginTop: 10, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 15px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box" }}
+          onFocus={e => e.target.style.borderColor = t.accent}
+          onBlur={e => e.target.style.borderColor = t.border}/>
+      )}
+    </div>
+  );
+};
+
+const FormSection = ({ children }) => (
+  <div style={{ fontSize: 12, fontWeight: 900, color: t.accent, letterSpacing: "0.08em", textTransform: "uppercase", margin: "26px 0 16px" }}>{children}</div>
+);
+
+const TextAnswer = ({ label, value, onChange, placeholder, rows = 3 }) => (
+  <div style={{ marginBottom: 22 }}>
+    <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>{label}</div>
+    <textarea value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
+      style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", resize: "vertical", boxSizing: "border-box", lineHeight: 1.6 }}
+      onFocus={e => e.target.style.borderColor = t.accent}
+      onBlur={e => e.target.style.borderColor = t.border}/>
+  </div>
+);
+
+// ─── ReportDetails: todas las respuestas de la plantilla Control de Reporte ──
+const ReportDetails = ({ checkin }) => {
+  const r = checkin?.report;
+  if (!r) return null;
+  const rows = [
+    ["Fecha", r.date],
+    ["Peso semana pasada", r.prevWeight ? `${r.prevWeight} kg` : ""],
+    ["Diferencia de peso", (r.weightDiff !== "" && r.weightDiff != null) ? `${Number(r.weightDiff) > 0 ? "+" : ""}${r.weightDiff} kg` : ""],
+    ["Estatura", r.height ? `${r.height} cm` : ""],
+    ["Alimentación — explicación", r.dietText],
+    ["Alimentos a cambiar / que no le gustan", r.foodsChange],
+    ["Nivel de apetito", r.appetite || checkin.hunger],
+    ["Digestiones", r.digestion],
+    ["Sesiones de entrenamiento esta semana", r.trainingSessions],
+    ["Sensaciones — fuerza", r.strength],
+    ["Sensaciones — congestión", r.congestion],
+    ["Sensaciones — recuperación", r.trainingRecovery],
+    ["Rendimiento del entrenamiento", r.performanceText],
+    ["Cambio de rendimiento vs semana pasada", r.performanceChange],
+    ["Horas dormidas", r.sleepHours ? `${r.sleepHours} h` : ""],
+    ["Recuperación / descanso en su día a día", r.dailyRecovery],
+    ["Estrés", r.stress],
+    ["Cardio — duración", r.cardioDuration],
+    ["Cardio — sesiones esta semana", r.cardioSessions],
+    ["Día del ciclo menstrual", r.cycleDay],
+    ["Hinchazón zona baja abdominal", r.symptoms?.bloating],
+    ["Dolores y cólicos", r.symptoms?.cramps],
+    ["Dolor articular", r.symptoms?.jointPain],
+    ["Fatiga o cansancio", r.symptoms?.fatigue],
+    ["Ansiedad o antojos", r.symptoms?.anxietyCravings],
+    ["Duración de los síntomas", r.symptomDuration],
+  ].filter(([, v]) => v !== "" && v != null);
+  if (!rows.length) return null;
+  return (
+    <div style={{ background: t.bgElevated, borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+      <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, marginBottom: 8, letterSpacing: "0.06em" }}>CONTROL DE REPORTE</div>
+      {rows.map(([label, v]) => (
+        <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 14, padding: "5px 0", borderBottom: `1px solid ${t.border}` }}>
+          <span style={{ fontSize: 12, color: t.textSub, fontWeight: 600, flexShrink: 0, maxWidth: "55%" }}>{label}</span>
+          <span style={{ fontSize: 13, color: t.text, textAlign: "right", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{String(v)}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 // ─── CheckInForm ──────────────────────────────────────────────────────────────
 const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
+  const er = existing?.report || {};
+  // Peso de la semana pasada: del check-in anterior más reciente si existe
+  const prevCheckinWeight = (() => {
+    const all = db?.checkins?.[client.id] || {};
+    const prevKeys = Object.keys(all).filter(k => k < weekNum && all[k]?.weight).sort();
+    return prevKeys.length ? all[prevKeys[prevKeys.length - 1]].weight : "";
+  })();
   const [form, setForm] = useState({
     weight: existing?.weight || "",
     photo: existing?.photo || null,
@@ -7982,7 +8021,38 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     discomfort: existing?.discomfort || "",
     externalFactors: existing?.externalFactors || [],
     comment: existing?.comment || "",
+    // Plantilla Control de Reporte (MUJERES)
+    date: er.date || new Date().toISOString().slice(0, 10),
+    prevWeight: er.prevWeight ?? prevCheckinWeight,
+    height: er.height || client.height || "",
+    dietText: er.dietText || "",
+    foodsChange: er.foodsChange || "",
+    digestion: er.digestion || "",
+    trainingSessions: er.trainingSessions || "",
+    strength: er.strength || "",
+    congestion: er.congestion || "",
+    trainingRecovery: er.trainingRecovery || "",
+    performanceText: er.performanceText || "",
+    performanceChange: er.performanceChange || "",
+    sleepHours: er.sleepHours || "",
+    dailyRecovery: er.dailyRecovery || "",
+    stress: er.stress || "",
+    cardioDuration: er.cardioDuration || "",
+    cardioSessions: er.cardioSessions || "",
+    cycleDay: er.cycleDay || "",
+    symptoms: {
+      bloating: er.symptoms?.bloating || "",
+      cramps: er.symptoms?.cramps || "",
+      jointPain: er.symptoms?.jointPain || "",
+      fatigue: er.symptoms?.fatigue || "",
+      anxietyCravings: er.symptoms?.anxietyCravings || "",
+    },
+    symptomDuration: er.symptomDuration || "",
   });
+  const setSymptom = (k, v) => setForm(p => ({ ...p, symptoms: { ...p.symptoms, [k]: v } }));
+  const weightDiff = (form.weight !== "" && form.prevWeight !== "" && !isNaN(parseFloat(form.weight)) && !isNaN(parseFloat(form.prevWeight)))
+    ? Math.round((parseFloat(form.weight) - parseFloat(form.prevWeight)) * 10) / 10
+    : "";
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [uploadProgress, setUploadProgress] = useState(""); // "" | "compressing" | "uploading" | "saving"
@@ -8063,6 +8133,11 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
   };
 
   const handleSave = async () => {
+    // Fotos frente/perfil/espalda obligatorias
+    if (!(photos.front || photoFiles.front) || !(photos.side || photoFiles.side) || !(photos.back || photoFiles.back)) {
+      setSaveError("Faltan fotos: sube frente, perfil y espalda para guardar el reporte.");
+      return;
+    }
     // Validate weight if provided
     if (form.weight) {
       const wErr = validateWeight(form.weight);
@@ -8072,7 +8147,31 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     setSaveError("");
     setUploadProgress("");
 
-    const checkin = { ...form, weekNum, savedAt: new Date().toISOString() };
+    const report = {
+      date: form.date || "",
+      prevWeight: form.prevWeight === "" ? "" : parseFloat(form.prevWeight),
+      weightDiff,
+      height: form.height === "" ? "" : parseFloat(form.height),
+      dietText: form.dietText || "",
+      foodsChange: form.foodsChange || "",
+      appetite: form.hunger || "",
+      digestion: form.digestion || "",
+      trainingSessions: form.trainingSessions || "",
+      strength: form.strength || "",
+      congestion: form.congestion || "",
+      trainingRecovery: form.trainingRecovery || "",
+      performanceText: form.performanceText || "",
+      performanceChange: form.performanceChange || "",
+      sleepHours: form.sleepHours === "" ? "" : parseFloat(form.sleepHours),
+      dailyRecovery: form.dailyRecovery || "",
+      stress: form.stress || "",
+      cardioDuration: form.cardioDuration || "",
+      cardioSessions: form.cardioSessions || "",
+      cycleDay: form.cycleDay || "",
+      symptoms: { ...form.symptoms },
+      symptomDuration: form.symptomDuration || "",
+    };
+    const checkin = { ...form, report, weekNum, savedAt: new Date().toISOString() };
     try {
       // Compress and upload photos
       const hasPhotos = photoFiles.front || photoFiles.side || photoFiles.back;
@@ -8104,16 +8203,14 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         cardio_compliance: form.cardioCompliance || 0,
         hunger: form.hunger || null,
         energy: form.energy || 5,
-        sleep_quality: form.sleep || null,
-        training_feel: form.trainingFeel || null,
+        sleep_quality: form.dailyRecovery || form.sleep || null,
+        training_feel: form.performanceChange || form.trainingFeel || null,
         discomfort: form.discomfort || null,
+        external_factors: { v: 2, factors: form.externalFactors || [], report },
         photo_url: photoFrontUrl,
         photo_url_side: photoSideUrl,
         photo_url_back: photoBackUrl,
-        comment: [
-          form.comment || "",
-          form.externalFactors?.length ? `[Factores: ${form.externalFactors.join(", ")}]` : ""
-        ].filter(Boolean).join("\n") || null,
+        comment: form.comment || null,
         saved_at: new Date().toISOString(),
       };
 
@@ -8178,7 +8275,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         alert(`✓ Check-in guardado correctamente.\n\n⚠️ No se pudieron subir estas fotos: ${names}\n\nPrueba a subirlas de nuevo más tarde desde tu histórico o con mejor conexión.`);
       }
 
-      onSaved(checkin);
+      onSaved({ ...checkin, photo: photoFrontUrl, photoFront: photoFrontUrl, photoSide: photoSideUrl, photoBack: photoBackUrl });
     } catch (err) {
       console.error("Error saving check-in:", err);
       setSaveError(`Error al guardar: ${err?.message || "inténtalo de nuevo"}`);
@@ -8190,23 +8287,94 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
 
   return (
     <div style={{ paddingBottom: 8 }}>
-      {/* 1. Peso */}
+      <FormSection>Datos de la semana</FormSection>
+      <Field label="FECHA" type="date" value={form.date} onChange={v => set("date", v)} />
       <div style={{ marginBottom: 22 }}>
-        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Peso esta semana</div>
+        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Peso actual</div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <input type="number" step="0.1" value={form.weight} onChange={e => set("weight", e.target.value)} placeholder="ej: 75.5"
-            style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 20, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
+          <input type="number" step="0.1" value={form.weight} onChange={e => set("weight", e.target.value)} placeholder="ej: 65.5"
+            style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
             onFocus={e => e.target.style.borderColor = t.accent}
             onBlur={e => e.target.style.borderColor = t.border}/>
-          <span style={{ color: t.textSub, fontSize: 16, fontWeight: 600, flexShrink: 0 }}>kg</span>
+          <span style={{ color: t.textSub, fontSize: 15, fontWeight: 600, flexShrink: 0 }}>kg</span>
+        </div>
+      </div>
+      <div style={{ marginBottom: 22 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Peso semana pasada</div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <input type="number" step="0.1" value={form.prevWeight} onChange={e => set("prevWeight", e.target.value)} placeholder="ej: 66.0"
+            style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
+            onFocus={e => e.target.style.borderColor = t.accent}
+            onBlur={e => e.target.style.borderColor = t.border}/>
+          <span style={{ color: t.textSub, fontSize: 15, fontWeight: 600, flexShrink: 0 }}>kg</span>
+        </div>
+      </div>
+      {weightDiff !== "" && (
+        <div style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.25)`, borderRadius: 10, padding: "11px 14px", marginBottom: 22, color: t.accent, fontSize: 14, fontWeight: 700 }}>
+          Diferencia de peso: {weightDiff > 0 ? "+" : ""}{weightDiff} kg
+        </div>
+      )}
+      <div style={{ marginBottom: 22 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Estatura</div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <input type="number" step="1" value={form.height} onChange={e => set("height", e.target.value)} placeholder="ej: 165"
+            style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
+            onFocus={e => e.target.style.borderColor = t.accent}
+            onBlur={e => e.target.style.borderColor = t.border}/>
+          <span style={{ color: t.textSub, fontSize: 15, fontWeight: 600, flexShrink: 0 }}>cm</span>
         </div>
       </div>
 
-      <Sep/>
+      <FormSection>Alimentación</FormSection>
+      <SliderField label="Cumplimiento con la dieta" value={form.dietCompliance} onChange={v => set("dietCompliance", v)} leftLabel="0%" rightLabel="100%"/>
+      <TextAnswer label="Explica tu cumplimiento con la dieta" value={form.dietText} onChange={v => set("dietText", v)} placeholder="Cómo ha ido la alimentación esta semana..." />
+      <TextAnswer label="Alimentos que quisieras cambiar o que no te gusten" value={form.foodsChange} onChange={v => set("foodsChange", v)} placeholder="Ej: el pescado de la cena, cambiarlo por pollo..." rows={2} />
+      <QuickField label="Nivel de apetito" options={["Muy bajo","Bajo","Normal","Alto","Muy alto"]} value={form.hunger} onChange={v => set("hunger", v)} />
+      <QuickField label="Digestiones" options={["Muy buenas","Buenas","Regulares","Pesadas","Malas"]} value={form.digestion} onChange={v => set("digestion", v)} />
 
+      <FormSection>Entrenamiento</FormSection>
+      <QuickField label="Sesiones de esta semana" options={["0","1","2","3","4","5","6","7"]} value={String(form.trainingSessions || "")} onChange={v => set("trainingSessions", v)} placeholder="Número de sesiones" />
+      <FormSection>Sensaciones en el entrenamiento</FormSection>
+      <QuickField label="Fuerza" options={["Muy baja","Baja","Normal","Alta","Muy alta"]} value={form.strength} onChange={v => set("strength", v)} />
+      <QuickField label="Congestión" options={["Nula","Poca","Normal","Buena","Muy buena"]} value={form.congestion} onChange={v => set("congestion", v)} />
+      <QuickField label="Recuperación" options={["Mala","Regular","Buena","Muy buena"]} value={form.trainingRecovery} onChange={v => set("trainingRecovery", v)} />
+      <TextAnswer label="Rendimiento del entrenamiento (detallado)" value={form.performanceText} onChange={v => set("performanceText", v)} placeholder="Cargas, repeticiones, cómo te has sentido en cada sesión..." rows={4} />
+      <QuickField label="Cambio respecto a la semana pasada" options={["Bajón","Igual","Subida"]} value={form.performanceChange} onChange={v => set("performanceChange", v)} />
+      <BtnGroup label="Molestias físicas" options={["Sin molestias","Algunas molestias","Muchas molestias"]} value={form.discomfort} onChange={v => set("discomfort", v)}/>
+
+      <FormSection>Descanso</FormSection>
+      <div style={{ marginBottom: 22 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Horas dormidas</div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <input type="number" step="0.1" value={form.sleepHours} onChange={e => set("sleepHours", e.target.value)} placeholder="ej: 7.5"
+            style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", color: t.text, fontSize: 18, fontWeight: 800, fontFamily: "inherit", outline: "none" }}
+            onFocus={e => e.target.style.borderColor = t.accent}
+            onBlur={e => e.target.style.borderColor = t.border}/>
+          <span style={{ color: t.textSub, fontSize: 15, fontWeight: 600, flexShrink: 0 }}>h</span>
+        </div>
+      </div>
+      <QuickField label="Recuperación / descanso en tu día a día" options={["Malo","Regular","Bueno","Muy bueno"]} value={form.dailyRecovery} onChange={v => set("dailyRecovery", v)} />
+      <QuickField label="Estrés" options={["Muy bajo","Bajo","Normal","Alto","Muy alto"]} value={form.stress} onChange={v => set("stress", v)} />
+      <SliderField label="Nivel de energía" value={form.energy} onChange={v => set("energy", v)} min={1} max={10} step={1} unit="/10" leftLabel="Sin energía" rightLabel="Llena de energía"/>
+
+      <FormSection>Ejercicio cardiovascular (si lo tienes)</FormSection>
+      <QuickField label="Duración" options={["No hago cardio","10 min","15 min","20 min","30 min","45 min","60 min"]} value={form.cardioDuration} onChange={v => set("cardioDuration", v)} placeholder="Ej: 25 min" />
+      <QuickField label="Sesiones de cardio esta semana" options={["0","1","2","3","4","5","6","7"]} value={String(form.cardioSessions || "")} onChange={v => set("cardioSessions", v)} placeholder="Número de sesiones" />
+
+      <FormSection>Ciclo menstrual</FormSection>
+      <QuickField label="Día del ciclo menstrual (ignorar si menopausia)" options={["Menopausia","Día 1-5","Día 6-14","Día 15-21","Día 22-28","Más de 28"]} value={form.cycleDay} onChange={v => set("cycleDay", v)} placeholder="Ej: día 12" />
+      <div style={{ fontSize: 13, color: t.textSub, marginBottom: 14 }}>Nivel respecto a anteriores periodos:</div>
+      <QuickField label="Hinchazón zona baja abdominal" options={["Nada","Poca","Normal","Mucha"]} value={form.symptoms.bloating} onChange={v => setSymptom("bloating", v)} />
+      <QuickField label="Dolores y cólicos" options={["Nada","Poco","Normal","Mucho"]} value={form.symptoms.cramps} onChange={v => setSymptom("cramps", v)} />
+      <QuickField label="Dolor articular" options={["Nada","Poco","Normal","Mucho"]} value={form.symptoms.jointPain} onChange={v => setSymptom("jointPain", v)} />
+      <QuickField label="Fatiga o cansancio" options={["Nada","Poca","Normal","Mucha"]} value={form.symptoms.fatigue} onChange={v => setSymptom("fatigue", v)} />
+      <QuickField label="Ansiedad o antojos" options={["Nada","Poca","Normal","Mucha"]} value={form.symptoms.anxietyCravings} onChange={v => setSymptom("anxietyCravings", v)} />
+      <QuickField label="Duración de los síntomas" options={["Sin síntomas","1 día","2-3 días","4-5 días","Más de 5 días"]} value={form.symptomDuration} onChange={v => set("symptomDuration", v)} placeholder="Ej: 2 días" />
+
+      <FormSection>Fotos</FormSection>
       {/* 2. Fotos */}
       <div style={{ marginBottom: 22 }}>
-        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Fotos de progreso</div>
+        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>Fotos de progreso (frente / perfil / espalda)</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
           {[["front","🧍 Frente"],["side","🔄 Perfil"],["back","⬅️ Espalda"]].map(([pose, label]) => (
             <label key={pose} style={{ cursor: "pointer", display: "block" }}>
@@ -8230,45 +8398,15 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
             </label>
           ))}
         </div>
-        <div style={{ fontSize: 11, color: t.textDim, marginTop: 8, textAlign: "center" }}>Opcional · Se comprimen automáticamente</div>
+        <div style={{ fontSize: 11, color: t.textDim, marginTop: 8, textAlign: "center" }}>Obligatorias: frente, perfil y espalda · Se comprimen automáticamente</div>
       </div>
 
-      <Sep/>
-
-      {/* 3-5. Cumplimiento sliders */}
-      <SliderField label="Cumplimiento de la dieta" value={form.dietCompliance} onChange={v => set("dietCompliance", v)} leftLabel="0%" rightLabel="100%"/>
-      <SliderField label="Cumplimiento de los entrenamientos" value={form.trainingCompliance} onChange={v => set("trainingCompliance", v)} leftLabel="0%" rightLabel="100%"/>
-      <SliderField label="Cumplimiento del cardio / pasos" value={form.cardioCompliance} onChange={v => set("cardioCompliance", v)} leftLabel="0%" rightLabel="100%"/>
 
       <Sep/>
 
-      {/* 7. Energía */}
-      <SliderField label="Nivel de energía" value={form.energy} onChange={v => set("energy", v)} min={1} max={10} step={1} unit="/10" leftLabel="Sin energía" rightLabel="Lleno de energía"/>
-
-      <Sep/>
-
-      {/* 6. Hambre */}
-      <BtnGroup label="Hambre durante la semana" options={["Muy poca","Poca","Normal","Alta","Muy alta"]} value={form.hunger} onChange={v => set("hunger", v)}/>
-      {/* 8. Sueño */}
-      <BtnGroup label="Calidad del sueño" options={["Malo","Regular","Bueno"]} value={form.sleep} onChange={v => set("sleep", v)}/>
-      {/* 9. Sensaciones */}
-      <BtnGroup label="Sensaciones en los entrenamientos" options={["Peor que la semana pasada","Igual","Mejor"]} value={form.trainingFeel} onChange={v => set("trainingFeel", v)}/>
-      {/* 10. Molestias */}
-      <BtnGroup label="Molestias físicas" options={["Sin molestias","Algunas molestias","Muchas molestias"]} value={form.discomfort} onChange={v => set("discomfort", v)}/>
-      {/* 11. Factores externos */}
       <BtnGroup label="Factores externos" options={["Estrés","Menstruación","Ovulación","Retención de líquidos","Mal descanso","Viaje","Otros"]} value={form.externalFactors} onChange={v => set("externalFactors", v)} multi/>
 
-      <Sep/>
-
-      {/* 12. Comentario libre */}
-      <div style={{ marginBottom: 24 }}>
-        <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 10 }}>¿Qué has hecho bien esta semana y qué mejorarías?</div>
-        <textarea value={form.comment} onChange={e => set("comment", e.target.value)}
-          placeholder="Escribe aquí tu reflexión semanal..." rows={4}
-          style={{ width: "100%", background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", resize: "vertical", boxSizing: "border-box", lineHeight: 1.6 }}
-          onFocus={e => e.target.style.borderColor = t.accent}
-          onBlur={e => e.target.style.borderColor = t.border}/>
-      </div>
+      <TextAnswer label="¿Qué has hecho bien esta semana y qué mejorarías?" value={form.comment} onChange={v => set("comment", v)} placeholder="Escribe aquí tu reflexión semanal..." rows={4} />
 
       {saveError && (
         <div style={{ background: t.dangerAlpha, border: `1px solid rgba(224,90,90,0.25)`, borderRadius: 10, padding: "11px 14px", marginBottom: 14, color: t.danger, fontSize: 13, fontWeight: 600 }}>
@@ -8328,6 +8466,8 @@ const CheckInSummary = ({ checkin, weekNum }) => {
         {checkin.trainingFeel && <Pill color={checkin.trainingFeel==="Mejor"?"accent":"default"}>{checkin.trainingFeel}</Pill>}
         {checkin.discomfort && <Pill color={checkin.discomfort==="Sin molestias"?"accent":checkin.discomfort==="Muchas molestias"?"danger":"warn"}>{checkin.discomfort}</Pill>}
       </div>
+
+      <ReportDetails checkin={checkin} />
 
       {/* External factors */}
       {checkin.externalFactors?.length > 0 && (
@@ -8664,6 +8804,8 @@ const ATrackingTab = ({ client }) => {
               <Pill>🌍 Factores: {(ci.externalFactors || []).join(", ")}</Pill>
             )}
           </div>
+
+          <div style={{ marginTop: 10 }}><ReportDetails checkin={ci} /></div>
 
           {ci.comment && (
             <div style={{ background: t.bgElevated, borderRadius: 9, padding: "10px 12px", marginTop: 8 }}>
