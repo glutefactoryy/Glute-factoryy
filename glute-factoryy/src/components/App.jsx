@@ -4989,15 +4989,6 @@ const AdminChat = () => {
 const AdminChangelog = ({ onBack }) => {
   const { currentUser } = useApp();
   const isSuperAdmin = currentUser?.role === "superadmin";
-  // La flecha del encabezado vuelve a la vista padre, no siempre a la lista
-  const parentView = {
-    detail: "list", new: "list", requests: "list", payments: "list", library: "list",
-    errors: "list", notifications: "list", chat: "list", settings: "list",
-    paysummary: "payments",
-    paysettings: "settings", admins: "settings", changelog: "settings",
-    foods: "library", basediets: "library", exercises: "library", routinetpls: "library",
-  }[view] || "list";
-  useEffect(() => { window.scrollTo(0, 0); }, [view]);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -5257,6 +5248,16 @@ const AdminApp = () => {
     if (view === "paysettings") return "💼 Configuración de pagos";
     return sel?.name;
   };
+
+  // La flecha del encabezado vuelve a la vista padre, no siempre a la lista
+  const parentView = {
+    detail: "list", new: "list", requests: "list", payments: "list", library: "list",
+    errors: "list", notifications: "list", chat: "list", settings: "list",
+    paysummary: "payments",
+    paysettings: "settings", admins: "settings", changelog: "settings",
+    foods: "library", basediets: "library", exercises: "library", routinetpls: "library",
+  }[view] || "list";
+  useEffect(() => { window.scrollTo(0, 0); }, [view]);
 
   return (
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 520, margin: "0 auto" }}>
