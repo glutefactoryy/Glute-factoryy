@@ -814,7 +814,7 @@ const WeightChart = ({ data }) => {
 // y legible en `message` para que el admin vea todas las respuestas.
 const AccessRequestForm = ({ onClose }) => {
   const [step, setStep] = useState(1);
-  const [f, setF] = useState({ phone: "", email: "", nombre: "", apellidos: "", edad: "", genero: "", objetivo: "", compromiso: "", inversion: "", privacidad: false });
+  const [f, setF] = useState({ phone: "", email: "", instagram: "", nombre: "", apellidos: "", edad: "", genero: "", objetivo: "", compromiso: "", inversion: "", privacidad: false });
   const [err, setErr] = useState("");
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
@@ -840,6 +840,7 @@ const AccessRequestForm = ({ onClose }) => {
   const next = () => {
     if (!f.phone.trim()) return setErr("Pon tu número de teléfono");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) return setErr("Pon un email válido");
+    if (!f.instagram.trim().replace(/^@+/, "")) return setErr("Pon tu Instagram");
     if (!f.nombre.trim()) return setErr("Pon tu nombre");
     if (!f.apellidos.trim()) return setErr("Pon tus apellidos");
     const edad = parseInt(f.edad, 10);
@@ -866,6 +867,7 @@ const AccessRequestForm = ({ onClose }) => {
     const res = await sb.insert("access_requests", {
       name: `${f.nombre.trim()} ${f.apellidos.trim()}`,
       phone: f.phone.trim(),
+      instagram: f.instagram.trim().replace(/^@+/, "").replace(/\s+/g, ""),
       message,
       status: "pending",
     });
@@ -899,6 +901,7 @@ const AccessRequestForm = ({ onClose }) => {
         <div>
           <Field label="NÚMERO DE TELÉFONO *" value={f.phone} onChange={v => set("phone", v)} type="tel" placeholder="Tu teléfono (WhatsApp)" />
           <Field label="EMAIL *" value={f.email} onChange={v => set("email", v)} type="email" placeholder="tu@email.com" />
+          <Field label="INSTAGRAM (CON O SIN @) *" value={f.instagram} onChange={v => set("instagram", v)} placeholder="@tuusuario" />
           <Field label="NOMBRE *" value={f.nombre} onChange={v => set("nombre", v)} placeholder="Tu nombre" />
           <Field label="APELLIDOS *" value={f.apellidos} onChange={v => set("apellidos", v)} placeholder="Tus apellidos" />
           <Field label="EDAD *" value={f.edad} onChange={v => set("edad", v.replace(/[^0-9]/g, ""))} type="tel" placeholder="Tu edad" />
