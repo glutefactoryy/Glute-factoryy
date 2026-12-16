@@ -1037,8 +1037,8 @@ const Login = () => {
 
         {/* Form */}
         <Card accent style={{ padding: "28px 24px" }}>
-          <div style={{ fontSize: 20, fontWeight: 800, color: t.text, marginBottom: 4, letterSpacing: "-0.02em" }}>Bienvenido</div>
-          <div style={{ fontSize: 14, color: t.textSub, marginBottom: 24 }}>Bienvenido a la familia de Glute Factoryy.</div>
+          <div style={{ fontSize: 20, fontWeight: 800, color: t.text, marginBottom: 4, letterSpacing: "-0.02em" }}>Bienvenida</div>
+          <div style={{ fontSize: 14, color: t.textSub, marginBottom: 24 }}>Bienvenida a la familia de Glute Factoryy.</div>
 
           <Field label="USUARIO" value={user} onChange={setUser} placeholder="Tu usuario" onKeyDown={e => e.key === "Enter" && go()} />
           <Field label="CONTRASEÑA" value={pass} onChange={setPass} type="password" placeholder="••••••••" onKeyDown={e => e.key === "Enter" && go()} />
@@ -4801,7 +4801,7 @@ const AdminOnboarding = ({ onDone }) => {
       <div style={{ width: "100%", maxWidth: 380 }}>
         <div style={{ textAlign: "center", marginBottom: 32 }}>
           <div style={{ fontSize: 28, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 8 }}>
-            ¡Bienvenido, {currentUser.name}! 👋
+            ¡Bienvenida, {currentUser.name}! 👋
           </div>
           <div style={{ fontSize: 15, color: t.textSub, lineHeight: 1.6 }}>
             Es tu primera vez. Elige una contraseña personal para acceder en el futuro.
@@ -7881,7 +7881,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
     <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "0 0 40px" }}>
       <div style={{ padding: "52px 20px 24px", background: `linear-gradient(180deg, rgba(229,140,196,0.1) 0%, transparent 100%)` }}>
         <div style={{ fontSize: 26, fontWeight: 900, color: t.text, letterSpacing: "-0.03em", marginBottom: 6 }}>
-          ¡Bienvenido, {(client.name || "").split(" ")[0]}! 👋
+          ¡Bienvenida, {(client.name || "").split(" ")[0]}! 👋
         </div>
         <div style={{ fontSize: 15, color: t.textSub, lineHeight: 1.6 }}>
           Completa tu perfil para que tu coach pueda personalizar tu entrenamiento.
@@ -9015,14 +9015,10 @@ class ErrorBoundary extends React.Component {
 
 // ─── LOADING SCREEN ───────────────────────────────────────────────────────────
 const LoadingScreen = ({ retry, error }) => (
-  <div style={{ minHeight: "100vh", background: "#0a0a0a", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
-    <div style={{ width: 72, height: 72, borderRadius: 20, background: "linear-gradient(135deg, #e58cc4, #9e3d7d)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 32px rgba(229,140,196,0.35)", marginBottom: 20 }}>
-      <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
-        <polyline points="4,30 10,30 15,18 21,34 27,10 33,30 38,30" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
-        <polyline points="21,10 21,4 17,8" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-      </svg>
-    </div>
-    <div style={{ fontSize: 24, fontWeight: 900, color: "#e58cc4", letterSpacing: "-0.02em", marginBottom: 8 }}>Glute Factoryy</div>
+  <div style={{ minHeight: "100vh", background: "#0a0a0a", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24, fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+    <GlobalStyles/>
+    <img src="/logo-mini.svg" alt="GluteFactoryy" style={{ width: 120, maxWidth: "50vw", height: "auto", display: "block", marginBottom: 20 }} />
+    <div style={{ fontSize: 24, fontWeight: 900, color: "#e58cc4", letterSpacing: "-0.02em", marginBottom: 8, fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif" }}>Glute Factoryy</div>
     {error ? (
       <>
         <div style={{ fontSize: 14, color: "#e05a5a", marginBottom: 20, textAlign: "center" }}>No se pudo conectar. Revisa tu conexión.</div>
