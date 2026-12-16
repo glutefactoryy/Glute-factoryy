@@ -807,6 +807,158 @@ const WeightChart = ({ data }) => {
   );
 };
 
+
+// ─── AccessRequestForm — solicitud de acceso en la pantalla principal ────────
+// Preguntas copiadas del formulario de Pol (antes Tally), en 2 pasos.
+// Se guarda en access_requests; lo que no tiene columna va estructurado
+// y legible en `message` para que el admin vea todas las respuestas.
+const AccessRequestForm = ({ onClose }) => {
+  const [step, setStep] = useState(1);
+  const [f, setF] = useState({ phone: "", email: "", nombre: "", apellidos: "", edad: "", genero: "", objetivo: "", compromiso: "", inversion: "", privacidad: false });
+  const [err, setErr] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const set = (k, v) => { setF(prev => ({ ...prev, [k]: v })); setErr(""); };
+
+  const label = txt => (
+    <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>{txt}</div>
+  );
+  const choices = (key, options) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
+      {options.map(o => {
+        const active = f[key] === o;
+        return (
+          <button key={o} onClick={() => set(key, o)}
+            style={{ background: active ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${active ? t.accent : t.border}`, borderRadius: 12, padding: "12px 14px", cursor: "pointer", color: active ? t.text : t.textSub, fontFamily: "inherit", fontSize: 14, fontWeight: active ? 800 : 600, textAlign: "left" }}>
+            {active ? "● " : "○ "}{o}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const next = () => {
+    if (!f.phone.trim()) return setErr("Pon tu número de teléfono");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) return setErr("Pon un email válido");
+    if (!f.nombre.trim()) return setErr("Pon tu nombre");
+    if (!f.apellidos.trim()) return setErr("Pon tus apellidos");
+    const edad = parseInt(f.edad, 10);
+    if (!edad || edad < 10 || edad > 100) return setErr("Pon tu edad");
+    if (!f.genero) return setErr("Elige tu género");
+    setErr(""); setStep(2);
+  };
+
+  const submit = async () => {
+    if (!f.objetivo) return setErr("Elige tu objetivo principal");
+    if (!f.compromiso) return setErr("Dinos tu nivel de compromiso del 1 al 10");
+    if (!f.inversion) return setErr("Elige qué inversión estás dispuesta a hacer en ti");
+    if (!f.privacidad) return setErr("Acepta la protección de datos para continuar");
+    setSending(true); setErr("");
+    const message = [
+      `Email: ${f.email.trim()}`,
+      `Edad: ${parseInt(f.edad, 10)}`,
+      `Género: ${f.genero}`,
+      `Objetivo principal: ${f.objetivo}`,
+      `Compromiso con su cambio: ${f.compromiso}/10`,
+      `Inversión dispuesta a hacer: ${f.inversion}`,
+      `Protección de datos: aceptada`,
+    ].join("\n");
+    const res = await sb.insert("access_requests", {
+      name: `${f.nombre.trim()} ${f.apellidos.trim()}`,
+      phone: f.phone.trim(),
+      message,
+      status: "pending",
+    });
+    setSending(false);
+    if (!res) return setErr(sbErr("No se pudo enviar tu solicitud. Inténtalo de nuevo."));
+    setSent(true);
+  };
+
+  if (sent) return (
+    <Card accent style={{ padding: "28px 24px", marginTop: 14, textAlign: "center" }}>
+      <div style={{ fontSize: 34, marginBottom: 10 }}>💗</div>
+      <div style={{ fontSize: 18, fontWeight: 800, color: t.text, marginBottom: 6 }}>¡Solicitud enviada!</div>
+      <div style={{ fontSize: 14, color: t.textSub, lineHeight: 1.5, marginBottom: 18 }}>
+        Gracias, {f.nombre.trim()}. Te contactaremos por WhatsApp muy pronto.
+      </div>
+      <Btn onClick={onClose} full>Cerrar</Btn>
+    </Card>
+  );
+
+  return (
+    <Card accent style={{ padding: "28px 24px", marginTop: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
+        <div style={{ fontSize: 20, fontWeight: 800, color: t.text, letterSpacing: "-0.02em" }}>📩 Solicitar acceso</div>
+        <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, fontSize: 18, lineHeight: 1, padding: 2 }}>×</button>
+      </div>
+      <div style={{ fontSize: 13, color: t.textSub, marginBottom: 20 }}>
+        {step === 1 ? "Solicita tu acceso a GluteFactoryy. Déjanos tus datos y te contactamos por WhatsApp 💗" : "¿Y AHORA QUÉ?"}
+      </div>
+
+      {step === 1 && (
+        <div>
+          <Field label="NÚMERO DE TELÉFONO *" value={f.phone} onChange={v => set("phone", v)} type="tel" placeholder="Tu teléfono (WhatsApp)" />
+          <Field label="EMAIL *" value={f.email} onChange={v => set("email", v)} type="email" placeholder="tu@email.com" />
+          <Field label="NOMBRE *" value={f.nombre} onChange={v => set("nombre", v)} placeholder="Tu nombre" />
+          <Field label="APELLIDOS *" value={f.apellidos} onChange={v => set("apellidos", v)} placeholder="Tus apellidos" />
+          <Field label="EDAD *" value={f.edad} onChange={v => set("edad", v.replace(/[^0-9]/g, ""))} type="tel" placeholder="Tu edad" />
+          {label("GÉNERO *")}
+          {choices("genero", ["Mujer", "Hombre", "Prefiero no decirlo"])}
+        </div>
+      )}
+
+      {step === 2 && (
+        <div>
+          {label("¿CUÁL ES TU OBJETIVO PRINCIPAL? *")}
+          {choices("objetivo", ["Perder grasa y tonificarme", "Ganar masa muscular", "Mejorar mi salud y hábitos", "Otro"])}
+          {label("DEL 1 AL 10, ¿CÓMO DE COMPROMETIDA ESTÁS CON TU CAMBIO? *")}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6, marginBottom: 16 }}>
+            {[1,2,3,4,5,6,7,8,9,10].map(n => {
+              const active = f.compromiso === String(n);
+              return (
+                <button key={n} onClick={() => set("compromiso", String(n))}
+                  style={{ background: active ? t.accent : t.bgElevated, border: `1.5px solid ${active ? t.accent : t.border}`, borderRadius: 10, padding: "11px 0", cursor: "pointer", color: active ? "#fff" : t.textSub, fontFamily: "inherit", fontSize: 15, fontWeight: 800 }}>
+                  {n}
+                </button>
+              );
+            })}
+          </div>
+          {label("¿QUÉ INVERSIÓN ESTÁS DISPUESTA A HACER EN TI? *")}
+          {choices("inversion", ["Menos de 100 €/mes", "Entre 100 y 150 €/mes", "Entre 150 y 200 €/mes", "Más de 200 €/mes"])}
+          {label("PROTECCIÓN DE DATOS *")}
+          <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", marginBottom: 8, userSelect: "none" }}>
+            <div onClick={() => set("privacidad", !f.privacidad)} style={{ width: 22, height: 22, borderRadius: 6, border: `1.5px solid ${f.privacidad ? t.accent : t.border}`, background: f.privacidad ? t.accent : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all 0.15s", marginTop: 1 }}>
+              {f.privacidad && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>}
+            </div>
+            <span onClick={() => set("privacidad", !f.privacidad)} style={{ fontSize: 13, color: t.textSub, fontWeight: 600, lineHeight: 1.45 }}>
+              He leído y acepto la política de privacidad y autorizo el uso de mis datos para ser contactada.
+            </span>
+          </label>
+          <div style={{ fontSize: 11, color: t.textDim, lineHeight: 1.5, marginBottom: 16 }}>
+            Responsable: GluteFactoryy. Tus datos se usarán únicamente para contactarte sobre tu acceso, conforme al RGPD. Puedes ejercer tus derechos de acceso, rectificación y supresión escribiéndonos en cualquier momento.
+          </div>
+        </div>
+      )}
+
+      {err && (
+        <div style={{ background: t.dangerAlpha, border: `1px solid rgba(224,90,90,0.2)`, borderRadius: 10, padding: "11px 14px", marginBottom: 16, color: t.danger, fontSize: 13, fontWeight: 600 }}>
+          {err}
+        </div>
+      )}
+
+      {step === 1 ? (
+        <Btn onClick={next} full>Continuar</Btn>
+      ) : (
+        <div style={{ display: "flex", gap: 8 }}>
+          <Btn variant="ghost" onClick={() => { setErr(""); setStep(1); }} style={{ flex: 1 }}>Atrás</Btn>
+          <Btn onClick={submit} disabled={sending} style={{ flex: 2 }}>{sending ? "Enviando..." : "Quiero acceder"}</Btn>
+        </div>
+      )}
+      <div style={{ textAlign: "center", fontSize: 11, color: t.textDim, marginTop: 14 }}>Paso {step} de 2</div>
+    </Card>
+  );
+};
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── LOGIN ────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -818,6 +970,7 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const [remember, setRemember] = useState(true);
   const [autoTried, setAutoTried] = useState(false);
+  const [showAccess, setShowAccess] = useState(false);
 
   // On mount: try to restore saved credentials and auto-login
   useEffect(() => {
@@ -906,11 +1059,15 @@ const Login = () => {
           </Btn>
         </Card>
 
-        {/* Solicitar acceso — formulario externo Tally */}
-        <a href="https://tally.so/r/0VEk5A" target="_blank" rel="noopener noreferrer"
-          style={{ display: "block", width: "100%", marginTop: 14, background: "transparent", border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: "14px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 700, textAlign: "center", textDecoration: "none", boxSizing: "border-box" }}>
-          📩 Solicitar acceso al team GluteFactoryy
-        </a>
+        {/* Solicitar acceso — formulario en la pantalla principal */}
+        {!showAccess ? (
+          <button onClick={() => setShowAccess(true)}
+            style={{ display: "block", width: "100%", marginTop: 14, background: "transparent", border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: "14px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 700, textAlign: "center", boxSizing: "border-box" }}>
+            📩 Solicitar acceso al team GluteFactoryy
+          </button>
+        ) : (
+          <AccessRequestForm onClose={() => setShowAccess(false)} />
+        )}
 
         {/* Demo block removed — credentials managed by admin only */}
         <div style={{ textAlign: "center", marginTop: 20 }}>
@@ -3663,8 +3820,8 @@ const AdminRequests = ({ onBack, onCreateClient }) => {
           </div>
 
           {r.message && (
-            <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 10px", fontSize: 12, color: t.textSub, fontStyle: "italic", marginBottom: 10, lineHeight: 1.4 }}>
-              "{r.message}"
+            <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 10px", fontSize: 12, color: t.textSub, marginBottom: 10, lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
+              {r.message}
             </div>
           )}
 
