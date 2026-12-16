@@ -98,6 +98,48 @@ const sb = {
 const sbErr = (fallback = "No se pudo guardar. Inténtalo de nuevo.") =>
   sb.lastError?.message ? `${fallback} (${sb.lastError.message})` : fallback;
 
+// Borra filas con filtro PostgREST libre (p. ej. client_id=eq.X&date=eq.Y)
+const sbRemoveWhere = async (table, query) => {
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, { method: "DELETE", headers: SB_H });
+    if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
+    return true;
+  } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return false; }
+};
+
+// Guarda el peso de un día sin duplicar: borra la entrada de ese día e inserta
+const saveWeightEntry = async (clientId, date, weightKg) => {
+  await sbRemoveWhere("weight_entries", `client_id=eq.${encodeURIComponent(clientId)}&date=eq.${encodeURIComponent(date)}`);
+  return sb.insert("weight_entries", { client_id: clientId, date, weight_kg: weightKg });
+};
+
+// Borra todos los archivos de Storage de una clienta (dietas/, rutinas/, fotos)
+const deleteClientStorage = async (clientId) => {
+  const prefixes = [`dietas/${clientId}`, `rutinas/${clientId}`, `${clientId}`];
+  const paths = [];
+  for (const prefix of prefixes) {
+    try {
+      const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/list/checkin-photos`, {
+        method: "POST",
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ prefix, limit: 1000 }),
+      }, 30000);
+      if (!r.ok) continue;
+      const items = await r.json();
+      (items || []).forEach(it => { if (it?.name && it.id) paths.push(`${prefix}/${it.name}`); });
+    } catch {}
+  }
+  if (!paths.length) return true;
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos`, {
+      method: "DELETE",
+      headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ prefixes: paths }),
+    }, 30000);
+    return r.ok;
+  } catch { return false; }
+};
+
 // ─── Notification helper ──────────────────────────────────────────────────────
 const sendNotification = async (adminId, type, title, body, linkType = null, linkId = null) => {
   try {
@@ -253,7 +295,7 @@ const CURRENT_PAYMENT_CONFIG = { ...DEFAULT_PAYMENT_CONFIG };
 
 const getPaymentConfig = () => CURRENT_PAYMENT_CONFIG;
 
-// Default prices per plan (in tokens) — read from config
+// Default prices per plan (in euros) — read from config
 const PLAN_PRICES = new Proxy({}, {
   get: (_, k) => {
     const c = getPaymentConfig();
@@ -995,7 +1037,9 @@ const Login = () => {
             try { localStorage.removeItem("gf_rememberMe"); } catch {}
             setErr(ok === "blocked"
               ? "🔒 Demasiados intentos. Espera 15 minutos."
-              : "Las credenciales guardadas ya no son válidas. Entra de nuevo.");
+              : ok === "inactive"
+                ? "Tu cuenta está desactivada. Contacta con GluteFactoryy."
+                : "Las credenciales guardadas ya no son válidas. Entra de nuevo.");
           }
           setLoading(false);
         })();
@@ -1008,6 +1052,8 @@ const Login = () => {
     const ok = await login(user, pass);
     if (ok === "blocked") {
       setErr("🔒 Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.");
+    } else if (ok === "inactive") {
+      setErr("Tu cuenta está desactivada. Contacta con GluteFactoryy.");
     } else if (!ok) {
       setErr("Usuario o contraseña incorrectos");
     } else {
@@ -1265,7 +1311,23 @@ const ClientApp = () => {
     })();
   }, [client?.id]);
 
-  if (!client) return null;
+  // Sesión guardada de una clienta borrada: limpia sesión y vuelve al login
+  const [sessionCleared, setSessionCleared] = useState(false);
+  useEffect(() => {
+    if (client || sessionCleared) return;
+    setSessionCleared(true);
+    const timer = setTimeout(() => logout(), 2500);
+    return () => clearTimeout(timer);
+  }, [client?.id, sessionCleared]);
+
+  if (!client) return (
+    <div style={{ minHeight: "100vh", background: t.bg, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24, textAlign: "center" }}>
+      <img src="/logo-mini.svg" alt="GluteFactoryy" style={{ width: 90, height: "auto", marginBottom: 20 }} />
+      <div style={{ fontSize: 18, fontWeight: 800, color: t.text, marginBottom: 8 }}>Tu sesión ya no es válida</div>
+      <div style={{ fontSize: 14, color: t.textSub, marginBottom: 24, maxWidth: 320, lineHeight: 1.5 }}>Esta cuenta ya no existe o ha sido eliminada. Volviendo al inicio…</div>
+      <Btn onClick={logout}>Volver al inicio</Btn>
+    </div>
+  );
 
   const weights = db.weightHistory[client.id] || [];
   const routine = db.routines[client.id];
@@ -1858,9 +1920,9 @@ const CWeight = ({ client, weights, db, setDb }) => {
     const w = parseFloat(val); if (isNaN(w)) return;
     const date = new Date().toISOString().slice(0, 10);
     // Update local state
-    const res = await sb.insert("weight_entries", { client_id: client.id, date, weight_kg: w });
+    const res = await saveWeightEntry(client.id, date, w);
     if (!res) return alert(sbErr("No se pudo guardar el peso"));
-    setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: [...(p.weightHistory[client.id]||[]), { date, weight: w }] } }));
+    setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: [...(p.weightHistory[client.id]||[]).filter(e => e.date !== date), { date, weight: w }].sort((a,b)=>(a.date||"").localeCompare(b.date||"")) } }));
     setVal("");
   };
 
@@ -3126,7 +3188,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
                   <span style={{ fontSize: 11, fontWeight: 700, color: t.accent, background: t.accentAlpha, padding: "2px 7px", borderRadius: 5 }}>
                     {PLAN_LABELS[sub.plan_type]}
                   </span>
-                  {sub.price && <span style={{ fontSize: 11, color: t.textSub }}>{sub.price} tokens</span>}
+                  {sub.price && <span style={{ fontSize: 11, color: t.textSub }}>{sub.price} €</span>}
                   <span style={{ fontSize: 11, fontWeight: 700, color: status.color }}>{status.label}</span>
                 </div>
               ) : (
@@ -4640,7 +4702,8 @@ const AdminChat = () => {
     if (!text.trim()) return;
     setSending(true);
     const msg = { admin_id: currentUser.id, admin_name: currentUser.name, message: text.trim() };
-    await sb.insert("admin_messages", msg);
+    const res = await sb.insert("admin_messages", msg);
+    if (!res) { alert(sbErr("No se pudo enviar el mensaje")); setSending(false); return; }
     // Notify other admins
     await notifyAllAdmins(currentUser.id, "admin_chat", `${currentUser.name} en el chat`, text.trim().substring(0, 80));
     setText("");
@@ -4863,7 +4926,14 @@ const AdminApp = () => {
   const sel = db.clients.find(c => c.id === selId);
 
   const del = async id => {
-    if (!confirm("¿Eliminar este cliente? Esta acción no se puede deshacer.")) return;
+    if (!confirm("¿Eliminar este cliente? Se borrarán también sus reportes, pagos, mensajes, dieta, rutina y fotos. Esta acción no se puede deshacer.")) return;
+    // Borra primero todo lo asociado para no dejar huérfanos
+    const tables = ["checkins", "client_messages", "payment_history", "client_subscriptions", "client_questionnaires", "coach_notes", "weight_entries", "client_data"];
+    for (const table of tables) {
+      const okT = await sb.remove(table, "client_id", id);
+      if (!okT) { alert(sbErr("No se pudo eliminar todo del cliente")); return; }
+    }
+    await deleteClientStorage(id);
     setDb(p => {
       const next = { ...p };
       next.clients = p.clients.filter(c => c.id !== id);
@@ -4876,7 +4946,6 @@ const AdminApp = () => {
       next.diets = restDT; next.coachNotes = restCN;
       return next;
     });
-    await sb.remove("client_data", "client_id", id);
     const ok = await sb.remove("clients", "id", id);
     if (!ok) { alert(sbErr("No se pudo eliminar el cliente")); return; }
     setView("list");
@@ -5796,9 +5865,10 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
       }
       return;
     }
+    const res = await sb.upsert("client_data", { client_id: client.id, routine_json: r, updated_at: new Date().toISOString() });
+    if (!res) return alert(sbErr("No se pudo guardar la rutina"));
     setDb(p=>({...p,routines:{...p.routines,[client.id]:r}}));
     setSaved(true); setTimeout(()=>setSaved(false),2000);
-    await sb.upsert("client_data", { client_id: client.id, routine_json: r, updated_at: new Date().toISOString() });
   };
 
   // ─── Rutina en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta rutinas/) ───
@@ -6623,9 +6693,10 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     }));
     const dietToSave = { ...d, meals: cleanedMeals };
     const dietWithTotals = { ...dietToSave, calories: +totals.kcal, protein: +totals.prot, carbs: +totals.carb, fat: +totals.fat };
+    const res = await sb.upsert("client_data", { client_id: client.id, diet_json: dietWithTotals, updated_at: new Date().toISOString() });
+    if (!res) return alert(sbErr("No se pudo guardar la dieta"));
     setDb(p=>({...p,diets:{...p.diets,[client.id]:dietWithTotals}}));
     setSaved(true); setTimeout(()=>setSaved(false),2000);
-    await sb.upsert("client_data", { client_id: client.id, diet_json: dietWithTotals, updated_at: new Date().toISOString() });
   };
 
   // ─── Dieta en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta dietas/) ───
@@ -7223,9 +7294,10 @@ const AWeightTab = ({ client, weights, db, setDb }) => {
     const wf=parseFloat(w); if(isNaN(wf)) return;
     const wErr = validateWeight(wf);
     if (wErr) { alert(wErr); return; }
-    setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:[...weights,{date:d,weight:wf}].sort((a,b)=>a.date.localeCompare(b.date))}}));
+    const res = await saveWeightEntry(client.id, d, wf);
+    if (!res) return alert(sbErr("No se pudo guardar el peso"));
+    setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:[...weights.filter(e=>e.date!==d),{date:d,weight:wf}].sort((a,b)=>(a.date||"").localeCompare(b.date||""))}}));
     setW("");
-    await sb.insert("weight_entries", { client_id: client.id, date: d, weight_kg: wf });
   };
   const rm  = i => setDb(p=>({...p,weightHistory:{...p.weightHistory,[client.id]:p.weightHistory[client.id].filter((_,j)=>j!==i)}}));
   return (
@@ -7263,9 +7335,10 @@ const ANotesTab = ({ client, notes, db, setDb }) => {
   const add = async () => {
     if(!text.trim()) return;
     const note = {date:new Date().toISOString().slice(0,10),note:text,type};
+    const res = await sb.insert("coach_notes", { client_id: client.id, note: text, type });
+    if (!res) return alert(sbErr("No se pudo guardar la nota"));
     setDb(p=>({...p,coachNotes:{...p.coachNotes,[client.id]:[note,...(p.coachNotes[client.id]||[])]}}));
     setText("");
-    await sb.insert("coach_notes", { client_id: client.id, note: text, type });
   };
   const rm  = i => setDb(p=>({...p,coachNotes:{...p.coachNotes,[client.id]:p.coachNotes[client.id].filter((_,j)=>j!==i)}}));
   const types = [["general","General"],["progress","Progreso"],["injury","Lesión"],["nutrition","Nutrición"]];
@@ -7344,13 +7417,6 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     const id="c"+Date.now(), uid="u"+Date.now();
     const startDate = new Date().toISOString().slice(0,10);
     const avatar = f.name.split(" ").map(n=>n[0]).join("").slice(0,2).toUpperCase();
-    setDb(p=>({
-      ...p,
-      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name,email:f.email,password:f.password,phone:"",age:0,height:0,goal:"",personalNotes:"",injuries:"",captador_id:f.captador_id,entrenador_id:f.entrenador_id,service_type:f.service_type}],
-      users:[...p.users,{id:uid,email:f.email,password:f.password,role:"client",name:f.name,clientId:id}],
-      weightHistory:{ ...p.weightHistory, [id]: [] },
-      coachNotes:{ ...p.coachNotes, [id]: [] },
-    }));
     const res = await sb.upsert("clients", {
       id, user_id: uid, name: f.name.trim(), email: cleanEmail,
       password: f.password, password_changed: false,
@@ -8429,7 +8495,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
               .sort((a, b) => a.date.localeCompare(b.date)),
           }
         }));
-        await sb.insert("weight_entries", { client_id: client.id, date: today, weight_kg: w });
+        await saveWeightEntry(client.id, today, w);
       }
 
       // Backup local (foto)
@@ -9151,6 +9217,13 @@ export default function App() {
 
     // 1. Check local users (already loaded from Supabase)
     const localUser = db.users.find(u => (u.email || "").toLowerCase() === email.toLowerCase() && u.password === password);
+    if (localUser && localUser.role === "client") {
+      const lc = db.clients.find(c => c.id === localUser.clientId);
+      if (lc && lc.status && lc.status !== "active") {
+        try { await sb.insert("login_attempts", { email, success: false }); } catch {}
+        return "inactive";
+      }
+    }
     if (localUser) {
       await sb.insert("login_attempts", { email, success: true });
       try { localStorage.setItem("gf_currentUser", JSON.stringify(localUser)); } catch {}
@@ -9177,6 +9250,10 @@ export default function App() {
       const clients = await sb.select("clients", `?email=ilike.${encodeURIComponent(email)}&password=eq.${encodeURIComponent(password)}`);
       if (clients?.length) {
         const c = clients[0];
+        if (c.status && c.status !== "active") {
+          try { await sb.insert("login_attempts", { email, success: false }); } catch {}
+          return "inactive";
+        }
         const clientUser = {
           id: c.user_id || c.id, email: c.email, password: c.password,
           role: "client", name: c.name, clientId: c.id,
