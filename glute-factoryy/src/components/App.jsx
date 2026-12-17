@@ -2804,7 +2804,7 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
   const load = async () => {
     setLoading(true);
     try {
-      const rows = await sb.selectAll("client_subscriptions", "?order=next_renewal_date,client_id,id");
+      const rows = await sb.selectAll("client_subscriptions", "?order=next_renewal_date,client_id");
       if (!rows) { setLoadError(true); setLoading(false); return; }
       setLoadError(false);
       setSubs(rows);
