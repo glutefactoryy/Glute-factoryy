@@ -82,13 +82,14 @@ const genPassword = (len = 12) => {
   return chars.join("");
 };
 // ─── Email de acceso ──────────────────────────────────────────────────────────
-// Hoy NO hay proveedor de email configurado (sin Resend/SendGrid/SMTP ni ruta
-// /api en el repo), así que el envío automático aún no puede salir. El flujo
-// queda preparado: POST a /api/send-access-email, que deberá crearse en
-// servidor con la clave del proveedor en variables de entorno de Vercel
-// (p. ej. RESEND_API_KEY + remitente verificado) y comprobación de admin
-// antes de enviar (nunca una ruta abierta: sería un relay de spam).
-// Nunca se registra la contraseña en consola/logs.
+// Envío automático desde glutefactoryy@gmail.com vía POST a
+// /api/send-access-email (ruta servidor: Gmail SMTP con contraseña de
+// aplicación en variables de Vercel GMAIL_USER/GMAIL_APP_PASSWORD; sin ellas
+// responde 503 y la UI lo dice sin fingir envío, quedando el mailto).
+// La ruta exige las credenciales del admin logueado y las verifica en
+// servidor; solo viven en memoria de esta pestaña, nunca en localStorage.
+// Nunca se registra ninguna contraseña en consola/logs.
+let adminSessionCreds = null; // { email, password } solo en memoria, tras login admin
 const accessEmailText = ({ name, email, password }) => {
   const appUrl = typeof window !== "undefined" ? window.location.origin : "https://www.glutefactoryy.com";
   return {
@@ -107,13 +108,34 @@ const requestAccessEmail = async ({ name, email, password }) => {
     const r = await fetchWithTimeout("/api/send-access-email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
     }, 20000);
     if (r.ok) {
       const data = await r.json().catch(() => null);
       return data?.ok === true ? { ok: true } : { ok: false, notConfigured: false };
     }
     if ([404, 501, 503].includes(r.status)) return { ok: false, notConfigured: true };
+    return { ok: false, notConfigured: false };
+  } catch {
+    return { ok: false, notConfigured: false };
+  }
+};
+// ─── Carpeta Drive de la clienta ─────────────────────────────────────────────
+// Al crear un usuario, la app pide a /api/create-drive-folder que cree su
+// carpeta en Drive GLUTEFACTORYY > CLIENTAS (nombre en mayúsculas, sin
+// duplicar si ya existe) y guarde el enlace en su ficha. Sin credenciales de
+// Google en Vercel responde notConfigured y la UI lo dice sin fingir nada.
+// Devuelve { ok:true, folderUrl, folderName, existed } o { ok:false, ... }.
+const requestDriveFolder = async ({ clientId = "", email = "" } = {}) => {
+  try {
+    const r = await fetchWithTimeout("/api/create-drive-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId, email, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
+    }, 30000);
+    const data = await r.json().catch(() => null);
+    if (r.ok && data?.ok === true) return data;
+    if (data?.notConfigured || (r.status === 404 && !data) || [501, 503].includes(r.status)) return { ok: false, notConfigured: true };
     return { ok: false, notConfigured: false };
   } catch {
     return { ok: false, notConfigured: false };
@@ -621,6 +643,8 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
       password: c.password || "",
       passwordChanged: c.password_changed || false,
       service_type: c.service_type || "full",
+      driveFolderId: c.drive_folder_id || "",
+      driveFolderUrl: c.drive_folder_url || "",
     }));
     next.clients = sbClients;
 
@@ -995,6 +1019,27 @@ const AccessEmailActions = ({ name, email, password, status: externalStatus, onS
       {(status === "error" || status === "noEmail") && (
         <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ No se pudo enviar el email. Usa «Abrir en mi correo» o copia la contraseña.</div>
       )}
+    </div>
+  );
+};
+
+// Estado de la carpeta Drive tras crear un usuario (resultado de
+// requestDriveFolder). Sin servicio configurado lo dice claro, sin fingir.
+const DriveFolderStatus = ({ result }) => {
+  if (!result) return null;
+  if (result.ok) return (
+    <div style={{ fontSize: 12, color: t.textSub, marginTop: 10, lineHeight: 1.6 }}>
+      📁 Carpeta Drive {result.existed ? "ya existía" : "creada"}:{" "}
+      <strong style={{ color: t.text }}>{result.folderName}</strong>{" "}
+      <a href={result.folderUrl} target="_blank" rel="noreferrer"
+        style={{ color: t.accent, fontWeight: 800, textDecoration: "none" }}>Abrir carpeta ↗</a>
+    </div>
+  );
+  return (
+    <div style={{ fontSize: 11, color: t.textSub, marginTop: 10, lineHeight: 1.5 }}>
+      {result.notConfigured
+        ? "📁 La carpeta de Drive aún no se crea sola: falta conectar Google Drive en la app. Cuando esté conectado, podrás crearla desde su ficha."
+        : "📁 No se pudo crear la carpeta de Drive. Puedes reintentarlo desde su ficha."}
     </div>
   );
 };
@@ -3785,7 +3830,8 @@ const AdminManagement = ({ onBack }) => {
     setAdmins(p => [...p, { id, name: newAdmin.name, email: savedEmail, role: "admin", password_changed: false }]);
     let emailResult = null;
     if (sendEmail) emailResult = await requestAccessEmail({ name: newAdmin.name, email: savedEmail, password: savedPassword });
-    setAccessInfo({ name: newAdmin.name, email: savedEmail, password: savedPassword, emailResult, title: "✅ Admin creado" });
+    const driveResult = await requestDriveFolder({ email: savedEmail });
+    setAccessInfo({ name: newAdmin.name, email: savedEmail, password: savedPassword, emailResult, driveResult, title: "✅ Admin creado" });
     setCopiedAccess(false);
     setName(""); setEmail(""); setPassword("");
     loadAdmins(); // contexto admins al día tras crear
@@ -3838,6 +3884,7 @@ const AdminManagement = ({ onBack }) => {
           <AccessEmailActions key={`${accessInfo.email}-${accessInfo.password}`}
             name={accessInfo.name} email={accessInfo.email} password={accessInfo.password}
             initialResult={accessInfo.emailResult}/>
+          <DriveFolderStatus result={accessInfo.driveResult}/>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
             <Btn variant="ghost" size="sm" onClick={async () => {
               if (await copyText(accessInfo.password)) { setCopiedAccess(true); setTimeout(() => setCopiedAccess(false), 2000); }
@@ -4534,6 +4581,24 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
 
 const ADetail = ({ client, db, setDb, onDel }) => {
   const [tab, setTab] = useState("profile");
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveMsg, setDriveMsg] = useState("");
+  useEffect(() => { setDriveMsg(""); }, [client.id]);
+  const createDriveFolder = async () => {
+    if (driveBusy) return;
+    setDriveBusy(true); setDriveMsg("");
+    const res = await requestDriveFolder({ clientId: client.id, email: client.email });
+    setDriveBusy(false);
+    if (res.ok) {
+      setDb(p=>({ ...p, clients: p.clients.map(c => c.id === client.id
+        ? { ...c, driveFolderId: res.folderId, driveFolderUrl: res.folderUrl } : c) }));
+      setDriveMsg(res.existed ? "La carpeta ya existía en Drive." : "Carpeta creada en Drive.");
+    } else {
+      setDriveMsg(res.notConfigured
+        ? "Drive aún no está conectado en la app, así que la carpeta no se ha creado."
+        : "No se pudo crear la carpeta. Inténtalo de nuevo.");
+    }
+  };
   const baseTabs = [
     { id: "profile", label: "Perfil" },
     { id: "routine", label: "Rutina", hideForService: "nutrition" },
@@ -4574,6 +4639,22 @@ const ADetail = ({ client, db, setDb, onDel }) => {
             <span style={{ color: t.textDim, fontWeight: 700, fontSize: 10, letterSpacing: "0.05em" }}>SERVICIO</span>
             <span style={{ color: t.text, fontWeight: 700 }}>{SERVICE_LABELS[client.service_type || "full"]}</span>
           </div>
+        </div>
+        {/* Carpeta Drive de la clienta (CLIENTAS) para adjuntar sus archivos */}
+        <div style={{ borderTop: `1px solid ${t.border}`, paddingTop: 10, marginTop: 10, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ color: t.textDim, fontWeight: 700, fontSize: 10, letterSpacing: "0.05em" }}>📁 DRIVE</span>
+          {client.driveFolderUrl ? (
+            <a href={client.driveFolderUrl} target="_blank" rel="noreferrer"
+              style={{ color: t.accent, fontSize: 13, fontWeight: 800, textDecoration: "none" }}>
+              Abrir su carpeta ↗
+            </a>
+          ) : (
+            <button type="button" onClick={createDriveFolder} disabled={driveBusy}
+              style={{ background: t.accentAlpha, border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 10, padding: "8px 12px", cursor: driveBusy ? "default" : "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: driveBusy ? 0.6 : 1 }}>
+              {driveBusy ? "Creando carpeta…" : "Crear carpeta en Drive"}
+            </button>
+          )}
+          {driveMsg && <span style={{ fontSize: 11, color: t.textSub, lineHeight: 1.5 }}>{driveMsg}</span>}
         </div>
       </Card>
 
@@ -5983,7 +6064,13 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     if (sendEmail) {
       emailResult = await requestAccessEmail({ name: f.name.trim(), email: savedEmail, password: savedPassword });
     }
-    setCreatedInfo({ name: f.name.trim(), email: savedEmail, password: savedPassword, emailResult });
+    // Carpeta Drive automática en CLIENTAS (si Drive está conectado).
+    const driveResult = await requestDriveFolder({ clientId: id, email: savedEmail });
+    if (driveResult.ok) {
+      setDb(p=>({ ...p, clients: p.clients.map(c => c.id === id
+        ? { ...c, driveFolderId: driveResult.folderId, driveFolderUrl: driveResult.folderUrl } : c) }));
+    }
+    setCreatedInfo({ name: f.name.trim(), email: savedEmail, password: savedPassword, emailResult, driveResult });
   };
 
   if (createdInfo) {
@@ -5997,6 +6084,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
         </div>
         <AccessEmailActions name={createdInfo.name} email={createdInfo.email}
           password={createdInfo.password} initialResult={er}/>
+        <DriveFolderStatus result={createdInfo.driveResult}/>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
           <Btn onClick={async () => {
             if (await copyText(createdInfo.password)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
@@ -7806,6 +7894,7 @@ export default function App() {
       // verian una BD vacia y podrian expulsar)
       const loaded = await loadFromSupabase(adminUser);
       if (!loaded) return "network";
+      adminSessionCreds = { email: a.email, password };
       persistCurrentUser(adminUser);
       setCurrentUser(adminUser);
       return true;
@@ -7835,6 +7924,7 @@ export default function App() {
   }, [loadFromSupabase]);
 
   const logout = useCallback(() => {
+    adminSessionCreds = null;
     try {
       localStorage.removeItem("gf_currentUser");
       localStorage.removeItem("gf_rememberMe");
