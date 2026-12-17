@@ -1,3 +1,4 @@
+"use client";
 import React, { useState, useCallback, createContext, useContext, useRef, useEffect, useMemo, useId } from "react";
 
 const APP_VERSION = "7.0.0";
@@ -26,7 +27,7 @@ const fetchWithTimeout = (url, options = {}, ms = 25000) => {
 // Fecha local YYYY-MM-DD (toISOString es UTC: de madrugada en España daría ayer)
 const localToday = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const isValidDateStr = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T00:00:00").getTime());
+const isValidDateStr = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && localToday(new Date(v + "T00:00:00")) === v;
 const fmtDateEs = ds => {
   if (!isValidDateStr(ds)) return "—";
   return new Date(ds + "T00:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
@@ -38,10 +39,14 @@ const fmtDateShort = ds => {
 };
 // Acepta coma decimal ("65,5") además de punto
 const parseNum = v => {
-  if (v === "" || v === null || v === undefined) return NaN;
-  return parseFloat(String(v).replace(",", "."));
+  if (typeof v === "number") return v;
+  const txt = String(v ?? "").trim();
+  if (!/^-?\d+([.,]\d+)?$/.test(txt)) return NaN;
+  return parseFloat(txt.replace(",", "."));
 };
 const asArray = v => (Array.isArray(v) ? v : []);
+// Hasta el primer check-in no cuenta como pendiente/atrasado (usuaria nueva)
+const hasAnyCheckin = checkinsForClient => !!checkinsForClient && Object.values(checkinsForClient).some(Boolean);
 const initialsOf = name => String(name || "?").trim().split(/\s+/).map(n => n[0] || "").join("").slice(0, 2).toUpperCase() || "?";
 // Solo enlazamos PDFs https (nunca javascript:/data: venidos de la BD)
 const safeHttpsUrl = u => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
@@ -51,12 +56,64 @@ const fmtEUR = v => isFinite(parseNum(v))
 const cleanEmailOf = v => String(v || "").trim().toLowerCase();
 const ilikePattern = v => String(v || "").replace(/[%_\\]/g, "\\$&");
 const newId = prefix => `${prefix}${(globalThis.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)}`;
-const genPassword = (len = 10) => {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  const buf = new Uint32Array(len);
-  if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(buf);
-  else for (let i = 0; i < len; i++) buf[i] = Math.floor(Math.random() * 4294967296);
-  return [...buf].map(n => chars[n % chars.length]).join("");
+const genPassword = (len = 12) => {
+  // Segura y legible: mayúscula + minúscula + número garantizados, sin
+  // caracteres ambiguos (I/l/O/0/1). Aleatoriedad criptográfica.
+  const groups = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnpqrstuvwxyz", "23456789"];
+  const all = groups.join("");
+  const rand = max => {
+    if (globalThis.crypto?.getRandomValues) {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return buf[0] % max;
+    }
+    return Math.floor(Math.random() * max);
+  };
+  const chars = groups.map(g => g[rand(g.length)]);
+  while (chars.length < Math.max(8, len)) chars.push(all[rand(all.length)]);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = rand(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+};
+// ─── Email de acceso ──────────────────────────────────────────────────────────
+// Hoy NO hay proveedor de email configurado (sin Resend/SendGrid/SMTP ni ruta
+// /api en el repo), así que el envío automático aún no puede salir. El flujo
+// queda preparado: POST a /api/send-access-email, que deberá crearse en
+// servidor con la clave del proveedor en variables de entorno de Vercel
+// (p. ej. RESEND_API_KEY + remitente verificado) y comprobación de admin
+// antes de enviar (nunca una ruta abierta: sería un relay de spam).
+// Nunca se registra la contraseña en consola/logs.
+const accessEmailText = ({ name, email, password }) => {
+  const appUrl = typeof window !== "undefined" ? window.location.origin : "https://www.glutefactoryy.com";
+  return {
+    subject: "Tu acceso a GluteFactoryy",
+    body: `Hola ${String(name || "").trim() || ""},\n\nYa tienes tu acceso a la app de GluteFactoryy:\n\nApp: ${appUrl}\nUsuario: ${email}\nContraseña: ${password}\n\nAl entrar por primera vez podrás cambiar la contraseña por una tuya.\n\n¡Bienvenida al equipo!`,
+  };
+};
+const accessMailtoHref = ({ name, email, password }) => {
+  const { subject, body } = accessEmailText({ name, email, password });
+  return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+};
+// Devuelve { ok:true } solo si el servidor confirma el envío.
+// { ok:false, notConfigured:true } si aún no existe el servicio (404/501/503).
+const requestAccessEmail = async ({ name, email, password }) => {
+  try {
+    const r = await fetchWithTimeout("/api/send-access-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, email, password }),
+    }, 20000);
+    if (r.ok) {
+      const data = await r.json().catch(() => null);
+      return data?.ok === true ? { ok: true } : { ok: false, notConfigured: false };
+    }
+    if ([404, 501, 503].includes(r.status)) return { ok: false, notConfigured: true };
+    return { ok: false, notConfigured: false };
+  } catch {
+    return { ok: false, notConfigured: false };
+  }
 };
 // Nombre normalizado para detectar duplicados (sin acentos/mayúsculas/espacios extra)
 const normName = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -69,7 +126,7 @@ const stripPdfFields = obj => {
 const deleteStoragePath = async (path) => {
   if (!path) return false;
   try {
-    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
+    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${String(path).split("/").map(encodeURIComponent).join("/")}`, {
       method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
     }, 30000);
     return r.ok;
@@ -79,7 +136,7 @@ const deleteStorageUrl = async (url) => {
   const marker = "/storage/v1/object/public/checkin-photos/";
   const idx = String(url || "").indexOf(marker);
   if (idx < 0) return false;
-  return deleteStoragePath(String(url).slice(idx + marker.length));
+  try { return deleteStoragePath(decodeURIComponent(String(url).slice(idx + marker.length))); } catch { return deleteStoragePath(String(url).slice(idx + marker.length)); }
 };
 // ¿Ese email (ya en minúsculas) lo usa otro admin u otra clienta en servidor?
 // ilike escapado: caza duplicados por mayúsculas. Devuelve true/false, o null
@@ -120,10 +177,10 @@ const sb = {
   lastError: null,
   _fail(table, status, text) {
     let msg = text || "";
-    try { const j = JSON.parse(text); msg = j.message || j.hint || text; } catch {}
+    try { const j = JSON.parse(text); msg = String(j.message || j.hint || text || ""); } catch {}
     if (/duplicate key|already exists|unique/i.test(msg)) msg = "Ese correo ya tiene un usuario";
     sb.lastError = { table, status, message: msg };
-    console.error(`Supabase error on ${table}:`, status, text);
+    console.error(`Supabase error on ${table}:`, status, msg.slice(0, 300));
     return null;
   },
   async select(table, q = "") {
@@ -135,14 +192,19 @@ const sb = {
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async selectAll(table, q = "", pageSize = 1000) {
+    if (!table || !(pageSize > 0)) return null;
     const all = [];
     const sep = q ? (q.includes("?") ? "&" : "?") : "?";
-    for (let offset = 0; ; offset += pageSize) {
+    let prevFirstId;
+    for (let offset = 0, page = 0; page < 100; offset += pageSize, page++) {
       const rows = await sb.select(table, `${q}${sep}limit=${pageSize}&offset=${offset}`);
       if (!Array.isArray(rows)) return null;
+      if (rows.length && rows[0]?.id !== undefined && rows[0].id === prevFirstId) return null;
+      prevFirstId = rows[0]?.id;
       all.push(...rows);
       if (rows.length < pageSize) return all;
     }
+    return null;
   },
   async upsert(table, data, onConflict = "") {
     try {
@@ -174,6 +236,7 @@ const sb = {
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async patch(table, query, data) {
+    if (!table || !query) return null;
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
         method: "PATCH",
@@ -191,6 +254,7 @@ const sb = {
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
   async remove(table, col, val) {
+    if (!table || !col || val === null || val === undefined || val === "") return false;
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${col}=eq.${encodeURIComponent(val)}`, {
         method: "DELETE", headers: { ...SB_H, "Prefer": "return=representation" },
@@ -209,6 +273,7 @@ const sbErr = (fallback = "No se pudo guardar. Inténtalo de nuevo.") =>
 
 // Borra filas con filtro PostgREST libre (p. ej. client_id=eq.X&date=eq.Y)
 const sbRemoveWhere = async (table, query, { allowZero = false } = {}) => {
+  if (!table || !query) return false;
   try {
     const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
       method: "DELETE", headers: { ...SB_H, "Prefer": "return=representation" },
@@ -227,6 +292,7 @@ const sbRemoveWhere = async (table, query, { allowZero = false } = {}) => {
 // Patch con filtro PostgREST libre; allowZero = que no haya filas no es error
 // (p. ej. desvincular notificaciones/solicitudes de una clienta que no tiene)
 const sbPatchWhere = async (table, query, data, { allowZero = false } = {}) => {
+  if (!table || !query) return false;
   try {
     const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
       method: "PATCH",
@@ -255,13 +321,14 @@ const saveWeightEntry = async (clientId, date, weightKg) => {
   if (!inserted) return null;
   const newIdRow = inserted[0]?.id;
   for (const row of prev) {
-    if (row.id && row.id !== newIdRow) await sb.remove("weight_entries", "id", row.id);
+    if (row.id && row.id !== newIdRow && !(await sb.remove("weight_entries", "id", row.id))) logError("weight.cleanup", "No se pudo borrar peso duplicado del mismo día", String(clientId));
   }
   return inserted;
 };
 
 // Borra todos los archivos de Storage de una clienta (dietas/, rutinas/, fotos)
 const deleteClientStorage = async (clientId) => {
+  if (!clientId) return false;
   const prefixes = [`dietas/${clientId}`, `rutinas/${clientId}`, `${clientId}`];
   const paths = [];
   for (const prefix of prefixes) {
@@ -271,10 +338,10 @@ const deleteClientStorage = async (clientId) => {
         headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({ prefix, limit: 1000 }),
       }, 30000);
-      if (!r.ok) continue;
+      if (!r.ok) return false;
       const items = await r.json();
       (items || []).forEach(it => { if (it?.name && it.id) paths.push(`${prefix}/${it.name}`); });
-    } catch {}
+    } catch { return false; }
   }
   if (!paths.length) return true;
   try {
@@ -289,24 +356,22 @@ const deleteClientStorage = async (clientId) => {
 
 // ─── Notification helper ──────────────────────────────────────────────────────
 const sendNotification = async (adminId, type, title, body, linkType = null, linkId = null) => {
-  try {
-    await sb.insert("admin_notifications", {
-      admin_id: adminId, type, title, body,
-      link_type: linkType, link_id: linkId, read: false,
-    });
-  } catch {}
+  const res = await sb.insert("admin_notifications", {
+    admin_id: adminId, type, title, body,
+    link_type: linkType, link_id: linkId, read: false,
+  });
+  return !!res;
 };
 
 const notifyAllAdmins = async (exceptId, type, title, body, linkType = null, linkId = null) => {
-  try {
-    const admins = await sb.select("admins", "?select=id");
-    if (!admins) return;
-    await Promise.all(
-      (admins || []).filter(a => a.id !== exceptId).map(a =>
-        sendNotification(a.id, type, title, body, linkType, linkId)
-      )
-    );
-  } catch {}
+  const admins = await sb.select("admins", "?select=id");
+  if (!Array.isArray(admins)) return false;
+  const targets = admins.filter(a => a.id !== exceptId);
+  if (!targets.length) return true;
+  const results = await Promise.all(targets.map(a =>
+    sendNotification(a.id, type, title, body, linkType, linkId)
+  ));
+  return results.some(Boolean);
 };
 
 // ─── Global error logger ──────────────────────────────────────────────────────
@@ -316,7 +381,7 @@ let _lastErrorTs = 0;
 const logError = async (errorType, errorMessage, context = "", errorStack = "") => {
   try {
     // Dedup: same error within 5s is ignored
-    const key = `${errorType}:${errorMessage?.slice(0, 80)}`;
+    const key = `${errorType}:${String(errorMessage ?? "").slice(0, 80)}`;
     const now = Date.now();
     if (key === _lastErrorKey && now - _lastErrorTs < 5000) return;
     _lastErrorKey = key; _lastErrorTs = now;
@@ -345,7 +410,8 @@ const logError = async (errorType, errorMessage, context = "", errorStack = "") 
       user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 300) : "",
     };
 
-    await sb.insert("error_logs", payload);
+    const inserted = await sb.insert("error_logs", payload);
+    if (!inserted) return;
 
     // Notify all admins
     const admins = await sb.select("admins", "?select=id");
@@ -429,8 +495,6 @@ const PLAN_MONTHS = { mensual: 1, trimestral: 3, semestral: 6, anual: 12 };
 
 // Service type labels
 const SERVICE_LABELS = { training: "💪 Solo entreno", nutrition: "🥗 Solo nutrición", full: "⭐ Completo" };
-const SERVICE_LABELS_SHORT = { training: "Solo entreno", nutrition: "Solo nutrición", full: "Completo" };
-const SERVICE_EMOJIS = { training: "💪", nutrition: "🥗", full: "⭐" };
 
 // Calculate next renewal date given a start date and plan
 const calcNextRenewal = (startDateStr, planType) => {
@@ -498,9 +562,9 @@ const checkRenewalNotifications = async (subs, clients) => {
   }
 };
 
-const mapCheckinRow = r => {
-  // Parse external factors from comment if stored there
-  let comment = r.comment || "";
+const mapCheckinRow = (raw) => {
+  const r = raw || {};
+  let comment = String(r.comment || "");
   // external_factors: antiguo = array de factores; nuevo = { v:2, factors:[], report:{...} }
   let report = null;
   let externalFactors = [];
@@ -542,7 +606,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   const next = { ...prev };
 
   if (Array.isArray(clients)) {
-    const sbClients = clients.map(c => ({
+    const sbClients = clients.filter(Boolean).map(c => ({
       id: c.id, userId: c.user_id || c.id,
       name: c.name || "", email: c.email || "", phone: c.phone || "",
       age: c.age || null, height: c.height_cm || null, gender: c.gender || "", goal: c.goal || "",
@@ -564,12 +628,12 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
         role: "client", name: c.name, clientId: c.id,
       }));
     // Conserva solo usuarios admin ya en sesión; los clientes salen de Supabase
-    next.users = [...prev.users.filter(u => u.role === "admin" || u.role === "superadmin"), ...sbUsers];
+    next.users = [...asArray(prev?.users).filter(u => u.role === "admin" || u.role === "superadmin"), ...sbUsers];
   }
 
   if (Array.isArray(weights)) {
     const wh = {};
-    weights.forEach(w => {
+    weights.filter(Boolean).forEach(w => {
       const kg = parseNum(w.weight_kg);
       if (!w.client_id || !isValidDateStr(w.date) || !isFinite(kg)) return;
       if (!wh[w.client_id]) wh[w.client_id] = [];
@@ -581,7 +645,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
 
   if (Array.isArray(notes)) {
     const cn = {};
-    notes.forEach(n => {
+    notes.filter(Boolean).forEach(n => {
       if (!n.client_id) return;
       if (!cn[n.client_id]) cn[n.client_id] = [];
       cn[n.client_id].push({ date: n.created_at && !isNaN(new Date(n.created_at).getTime()) ? localToday(new Date(n.created_at)) : "", note: n.note, type: n.type || "general", _sbId: n.id });
@@ -591,7 +655,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
 
   if (Array.isArray(clientData)) {
     next.routines = {}; next.diets = {};
-    clientData.forEach(cd => {
+    clientData.filter(Boolean).forEach(cd => {
       if (!cd.client_id) return;
       if (cd.routine_json) next.routines[cd.client_id] = cd.routine_json;
       if (cd.diet_json)    next.diets[cd.client_id]    = cd.diet_json;
@@ -601,7 +665,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   // Merge check-ins into db.checkins[clientId][weekNum]
   if (Array.isArray(checkins)) {
     const ci = {};
-    checkins.forEach(r => {
+    checkins.filter(Boolean).forEach(r => {
       if (!r.client_id || !r.week_number) return;
       if (!ci[r.client_id]) ci[r.client_id] = {};
       ci[r.client_id][r.week_number] = mapCheckinRow(r);
@@ -724,17 +788,6 @@ const Watermark = () => (
   />
 );
 
-// ─── DATABASE ─────────────────────────────────────────────────────────────────
-// IDs en formato UUID válido para compatibilidad con Supabase
-const ID = {
-  c1: "11111111-0001-0001-0001-000000000001",
-  c2: "11111111-0002-0002-0002-000000000002",
-  c3: "11111111-0003-0003-0003-000000000003",
-  u1: "22222222-0001-0001-0001-000000000001",
-  u2: "22222222-0002-0002-0002-000000000002",
-  u3: "22222222-0003-0003-0003-000000000003",
-};
-
 const INITIAL_DB = {
   users: [],
   clients: [],
@@ -747,7 +800,11 @@ const INITIAL_DB = {
 
 // ─── CONTEXT ──────────────────────────────────────────────────────────────────
 const Ctx = createContext(null);
-const useApp = () => useContext(Ctx);
+const useApp = () => {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error("useApp fuera del proveedor de la app");
+  return ctx;
+};
 
 // ─── PRIMITIVES ───────────────────────────────────────────────────────────────
 const Icon = ({ n, s = 20, style: sx }) => {
@@ -807,7 +864,7 @@ const Av = ({ initials, size = 44 }) => (
 );
 
 // ─── INPUT ─────────────────────────────────────────────────────────────────────
-const Field = ({ label, value, onChange, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown, autoComplete, max }) => {
+const Field = ({ label, value, onChange = () => {}, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown, autoComplete, max }) => {
   const fieldId = useId();
   const [focus, setFocus] = useState(false);
   const [show, setShow] = useState(false);
@@ -845,22 +902,10 @@ const guardClick = (fn, cooldownMs = 400) => {
   };
 };
 
-// GuardBtn — native button wrapper with built-in double-click protection
-// Use this instead of raw <button> for any destructive/expensive action.
-const GuardBtn = ({ onClick, children, cooldown = 600, allowRapid = false, ...rest }) => {
-  const [locked, setLocked] = useState(false);
-  const isDisabled = rest.disabled || locked;
-  const handle = async (e) => {
-    if (isDisabled || !onClick) return;
-    if (allowRapid) { onClick(e); return; }
-    setLocked(true);
-    try { await onClick(e); } finally { setTimeout(() => setLocked(false), cooldown); }
-  };
-  return <button {...rest} onClick={handle} disabled={isDisabled}>{children}</button>;
-};
-
 const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, full, style: sx = {}, allowRapid = false, ...rest }) => {
   const [locked, setLocked] = useState(false);
+  const unlockTimer = useRef(null);
+  useEffect(() => () => clearTimeout(unlockTimer.current), []);
   const vs = {
     primary: { bg: `linear-gradient(135deg, ${t.accentLight} 0%, ${t.accent} 45%, ${t.accentDim} 100%)`, color: "#fff", bd: "1px solid rgba(255,255,255,0.28)", shadow: `0 10px 26px rgba(196,90,158,0.38), 0 2px 8px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.35)` },
     ghost:   { bg: "linear-gradient(160deg, rgba(255,255,255,0.075) 0%, rgba(229,140,196,0.045) 55%, rgba(255,255,255,0.02) 100%)", color: t.text, bd: "1px solid rgba(229,140,196,0.20)", shadow: "0 8px 22px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.09)" },
@@ -868,13 +913,14 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
     text:    { bg: "transparent", color: t.accent, bd: "1px solid transparent", shadow: "none" },
   };
   const ss = { sm: { p: "8px 16px", fs: 13, mh: 40 }, md: { p: "13px 22px", fs: 15, mh: 48 }, lg: { p: "16px 28px", fs: 16, mh: 54 } };
-  const v = vs[variant], s = ss[size];
+  const v = vs[variant] || vs.primary, s = ss[size] || ss.md;
   const isDisabled = disabled || locked;
   const handleClick = async (e) => {
     if (isDisabled || !onClick) return;
     if (allowRapid) { onClick(e); return; }
     setLocked(true);
-    try { await onClick(e); } finally { setTimeout(() => setLocked(false), 600); }
+    try { await onClick(e); } catch (err) { logError("button.click", err?.message || String(err), "", err?.stack || ""); }
+    finally { unlockTimer.current = setTimeout(() => setLocked(false), 600); }
   };
   return (
     <button {...rest} type={rest.type || "button"} className={`gf-btn${rest.className ? " " + rest.className : ""}`} onClick={handleClick} disabled={isDisabled} style={{ background: v.bg, color: v.color, border: v.bd, boxShadow: v.shadow, backdropFilter: variant === "ghost" || variant === "danger" ? "blur(14px) saturate(1.3)" : undefined, WebkitBackdropFilter: variant === "ghost" || variant === "danger" ? "blur(14px) saturate(1.3)" : undefined, padding: s.p, minHeight: s.mh, fontSize: s.fs, fontWeight: 800, borderRadius: size === "sm" ? 13 : 16, cursor: isDisabled ? "not-allowed" : "pointer", opacity: isDisabled ? 0.45 : 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, width: full ? "100%" : undefined, letterSpacing: "0.01em", textShadow: variant === "primary" ? "0 1px 2px rgba(0,0,0,0.18)" : undefined, ...sx }}
@@ -924,7 +970,7 @@ const Sep = ({ margin = 20 }) => <div style={{ height: 1, background: t.border, 
 const WeightChart = ({ data: rawData }) => {
   const data = asArray(rawData).filter(d => d && isFinite(parseNum(d.weight))).map(d => ({ ...d, weight: parseNum(d.weight) }));
   // Unique IDs per instance to avoid SVG defs collisions when rendered multiple times
-  const uid = useMemo(() => Math.random().toString(36).slice(2, 7), []);
+  const uid = useId().replace(/:/g, "");
   const gradId = `wc-grad-${uid}`;
   const glowId = `wc-glow-${uid}`;
 
@@ -1161,6 +1207,7 @@ const Login = () => {
       if (!oldPassword) return; // pide entrar (solo se recuerda el usuario)
       (async () => {
         setLoading(true);
+        try {
         const ok = await login(email, oldPassword);
         if (ok === "network") {
           // Sin conexion: no se borra el usuario recordado
@@ -1172,7 +1219,8 @@ const Login = () => {
               ? "Tu cuenta está desactivada. Contacta con GluteFactoryy."
               : "Entra de nuevo con tu contraseña.");
         }
-        setLoading(false);
+        } catch { setErr("Sin conexión. Revisa tu conexión e inténtalo de nuevo."); }
+        finally { setLoading(false); }
       })();
     } catch {}
   }, []);
@@ -1181,6 +1229,7 @@ const Login = () => {
     if (loading) return;
     if (!user.trim() || !pass) { setErr("Pon tu usuario y tu contraseña"); return; }
     setLoading(true); setErr("");
+    try {
     const ok = await login(user, pass);
     if (ok === "blocked") {
       setErr("🔒 Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.");
@@ -1199,7 +1248,8 @@ const Login = () => {
         try { localStorage.removeItem("gf_rememberMe"); } catch {}
       }
     }
-    setLoading(false);
+    } catch { setErr("Sin conexión. Revisa tu conexión e inténtalo de nuevo."); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -1479,11 +1529,16 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
   const lastWeekKey = getCalWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
   const hasCheckin = !!(db?.checkins?.[client.id]?.[currentWeekKey]);
   const hasLastCheckin = !!(db?.checkins?.[client.id]?.[lastWeekKey]);
+  const hasFirstCheckin = hasAnyCheckin(db?.checkins?.[client.id]);
   const thisWin = getCheckinWindow(currentWeekKey);
   const lastWin = getCheckinWindow(lastWeekKey);
   const reportSub = hasCheckin
     ? "Reporte de esta semana enviado ✓"
-    : (!hasLastCheckin && lastWin.open)
+    : !hasFirstCheckin
+      ? (thisWin.open
+          ? "Haz tu primer reporte semanal"
+          : `Podrás hacer tu primer reporte a partir del ${fmtCheckinDate(thisWin.openDate)} (sábado)`)
+      : (!hasLastCheckin && lastWin.open)
       ? `Pendiente el de la semana pasada · cierra el ${fmtCheckinDate(lastWin.closeDate)}`
       : thisWin.open
         ? "Pendiente: haz tu reporte de esta semana"
@@ -2635,13 +2690,13 @@ const AdminPayments = ({ onBack, db, onSelClient, onSummary }) => {
   const load = async () => {
     setLoading(true);
     try {
-      const rows = await sb.selectAll("client_subscriptions", "?order=next_renewal_date,client_id");
+      const rows = await sb.selectAll("client_subscriptions", "?order=next_renewal_date,client_id,id");
       if (!rows) { setLoadError(true); setLoading(false); return; }
       setLoadError(false);
       setSubs(rows);
       if (setCtxSubs) setCtxSubs(rows);
-    } catch {}
-    setLoading(false);
+    } catch { setLoadError(true); }
+    finally { setLoading(false); }
   };
 
   useEffect(() => { load(); }, []);
@@ -3006,8 +3061,10 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   };
 
   const saveSubscription = async () => {
+    if (savingRef.current) return;
     const vErr = validateForm();
     if (vErr) return alert(vErr);
+    savingRef.current = true;
     setSaving(true);
     try {
       const sub = {
@@ -3021,13 +3078,15 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
         updated_at: new Date().toISOString(),
       };
       const res = await sb.upsert("client_subscriptions", sub);
-      if (!res) { alert(sbErr("No se pudo guardar la cuota")); setSaving(false); return; }
+      if (!res) { alert(sbErr("No se pudo guardar la cuota")); return; }
       setSubscriptions(p => [...p.filter(x => x.client_id !== client.id), sub]);
       onClose();
     } catch (e) {
       alert("Error al guardar: " + (e?.message || ""));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-    setSaving(false);
   };
 
   // Periodo que cubre un pago nuevo. Si la renovacion estaba vencida hace
@@ -3199,7 +3258,10 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
   };
 
   const cancelSub = async () => {
+    if (savingRef.current) return;
     if (!confirm(`¿Cancelar la suscripción de ${client.name}? El historial de pagos se conservará.`)) return;
+    savingRef.current = true;
+    setSaving(true);
     try {
       const ok = await sb.remove("client_subscriptions", "client_id", client.id);
       if (!ok) return alert(sbErr("No se pudo cancelar"));
@@ -3207,6 +3269,9 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
       onClose();
     } catch (e) {
       alert("Error al cancelar");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -3226,8 +3291,8 @@ const PaymentEditor = ({ client, existingSub, onClose, currentUser, onClientUpda
     const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, {
       [field]: value || "full",
     });
-    if (token !== assignTokenRef.current) return; // llegó otro cambio después: manda el último
     setSavingAssign(false);
+    if (token !== assignTokenRef.current) return;
     if (!res) {
       setAssign(prev => ({ ...prev, [field]: prevValue }));
       setDb(p => ({ ...p, clients: p.clients.map(c => c.id === client.id ? { ...c, [field]: prevValue } : c) }));
@@ -3993,16 +4058,15 @@ const AdminApp = () => {
   // Load unread notification count
   useEffect(() => {
     if (!currentUser) return;
+    let cancelled = false;
     const load = async () => {
-      try {
-        const notifs = await sb.select("admin_notifications",
-          `?admin_id=eq.${currentUser.id}&read=eq.false`);
-        setUnreadNotifs(notifs?.length || 0);
-      } catch {}
+      const notifs = await sb.select("admin_notifications",
+        `?admin_id=eq.${encodeURIComponent(currentUser.id)}&read=eq.false&select=id`);
+      if (!cancelled && Array.isArray(notifs)) setUnreadNotifs(notifs.length);
     };
     load();
     const interval = setInterval(load, 30000); // check every 30s
-    return () => clearInterval(interval);
+    return () => { cancelled = true; clearInterval(interval); };
   }, [currentUser?.id]);
 
   const isSuperAdmin = currentUser?.role === "superadmin";
@@ -4014,7 +4078,13 @@ const AdminApp = () => {
   const filtered = db.clients.filter(c => (c.name || "").toLowerCase().includes(q.toLowerCase()) || (c.email||"").toLowerCase().includes(q.toLowerCase()));
   const sel = db.clients.find(c => c.id === selId);
 
+  const deletingRef = useRef(false);
   const del = async id => {
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    try { await delInner(id); } finally { deletingRef.current = false; }
+  };
+  const delInner = async id => {
     if (!confirm("¿Eliminar a esta clienta? Se borrarán también sus reportes, pagos, mensajes, dieta, rutina y fotos. Esta acción no se puede deshacer.")) return;
     // Orden seguro: 1) desvincular referencias sueltas, 2) datos asociados,
     // 3) archivos, 4) la ficha al final. Si algo falla a mitad se avisa de
@@ -4185,7 +4255,8 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
     .filter(c => {
       const hasCheckin = !!(db.checkins?.[c.id]?.[relevantWeekKey]);
       if (filter === "done") return hasCheckin;
-      if (filter === "pending") return !hasCheckin;
+      // Sin primer check-in aún no cuenta como pendiente
+      if (filter === "pending") return !hasCheckin && hasAnyCheckin(db.checkins?.[c.id]);
       if (filter === "active") return c.status === "active";
       if (filter === "inactive") return c.status !== "active";
       return true;
@@ -4330,7 +4401,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
                   <div style={{ fontSize: 13, fontWeight: 800, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                  <span style={{ fontSize: 14 }}>{hasCheckin ? "✅" : "⏳"}</span>
+                  <span style={{ fontSize: 14 }}>{hasCheckin ? "✅" : hasAnyCheckin(clientCheckins) ? "⏳" : "🆕"}</span>
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" }}>
@@ -4412,13 +4483,13 @@ const ADetail = ({ client, db, setDb, onDel }) => {
         ))}
       </div>
 
-      {tab==="profile"  && <AEditProfile client={client} db={db} setDb={setDb}/>}
-      {tab==="routine"  && <AEditRoutine client={client} routine={db.routines[client.id]} db={db} setDb={setDb}/>}
-      {tab==="diet"     && <AEditDiet    client={client} diet={db.diets[client.id]}       db={db} setDb={setDb}/>}
-      {tab==="weight"   && <AWeightTab   client={client} weights={db.weightHistory[client.id]||[]} db={db} setDb={setDb}/>}
-      {tab==="notes"    && <ANotesTab    client={client} notes={db.coachNotes[client.id]||[]}     db={db} setDb={setDb}/>}
-      {tab==="tracking" && <ATrackingTab client={client} db={db}/>}
-      {tab==="questionnaire" && <AQuestionnaireTab client={client}/>}
+      {tab==="profile"  && <AEditProfile key={client.id} client={client} db={db} setDb={setDb}/>}
+      {tab==="routine"  && <AEditRoutine key={client.id} client={client} routine={db.routines[client.id]} db={db} setDb={setDb}/>}
+      {tab==="diet"     && <AEditDiet key={client.id}    client={client} diet={db.diets[client.id]}       db={db} setDb={setDb}/>}
+      {tab==="weight"   && <AWeightTab key={client.id}   client={client} weights={db.weightHistory[client.id]||[]} db={db} setDb={setDb}/>}
+      {tab==="notes"    && <ANotesTab key={client.id}    client={client} notes={db.coachNotes[client.id]||[]}     db={db} setDb={setDb}/>}
+      {tab==="tracking" && <ATrackingTab key={client.id} client={client} db={db}/>}
+      {tab==="questionnaire" && <AQuestionnaireTab key={client.id} client={client}/>}
     </div>
   );
 };
@@ -4430,17 +4501,19 @@ const AQuestionnaireTab = ({ client }) => {
   const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      setLoading(true);
+      setLoading(true); setData(null); setLoadError(false);
       try {
         const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}`);
-        if (!rows) setLoadError(true);
+        if (cancelled) return;
+        if (!Array.isArray(rows)) setLoadError(true);
         else if (rows.length > 0) setData(rows[0]);
       } catch (e) {
-        console.error("[AQuestionnaireTab] Error:", e);
-      }
-      setLoading(false);
+        if (!cancelled) setLoadError(true);
+      } finally { if (!cancelled) setLoading(false); }
     })();
+    return () => { cancelled = true; };
   }, [client.id]);
 
   if (loading) return <div style={{ textAlign: "center", color: t.textSub, padding: 40, animation: "pulse 1.5s infinite" }}>Cargando...</div>;
@@ -4582,12 +4655,13 @@ const AEditProfile = ({ client, db, setDb }) => {
   const [resetDone, setResetDone] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [copied, setCopied] = useState(false);
+  const [emailStatus, setEmailStatus] = useState(null); // null | "sending" | "sent" | "notConfigured" | "error"
   // Foto inicial del formulario: solo se parchean los campos editados aquí.
   // Rol/status/asignación/servicio NO se tocan desde este guardado (tienen
   // sus propios controles), así una copia vieja no los revierte.
   const initialRef = useRef({...client});
 
-  useEffect(() => { setF({...client}); initialRef.current = {...client}; setSaved(false); setResetDone(false); setNewPassword(""); }, [client.id]);
+  useEffect(() => { setF({...client}); initialRef.current = {...client}; setSaved(false); setResetDone(false); setNewPassword(""); setEmailStatus(null); }, [client.id]);
 
   const save = async () => {
     if (!String(f.name || "").trim()) return alert("El nombre es obligatorio");
@@ -4646,6 +4720,7 @@ const AEditProfile = ({ client, db, setDb }) => {
     setNewPassword(pwd);
     setResetDone(true);
     setCopied(false);
+    setEmailStatus(null);
     setDb(p => ({ ...p,
       clients: p.clients.map(c => c.id === client.id ? { ...c, password: pwd, passwordChanged: false } : c),
       users: p.users.map(u => u.clientId === client.id ? { ...u, password: pwd } : u),
@@ -4655,6 +4730,14 @@ const AEditProfile = ({ client, db, setDb }) => {
   const copyPassword = async () => {
     if (await copyText(newPassword)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
     else alert("No se pudo copiar. Apunta la contraseña manualmente.");
+  };
+
+  const sendAccessEmail = async () => {
+    if (!newPassword || emailStatus === "sending") return;
+    if (!client.email || validateEmail(client.email)) return alert("Esta clienta no tiene un email válido guardado");
+    setEmailStatus("sending");
+    const res = await requestAccessEmail({ name: client.name, email: cleanEmailOf(client.email), password: newPassword });
+    setEmailStatus(res.ok ? "sent" : res.notConfigured ? "notConfigured" : "error");
   };
 
   const fld = k => ({ value: f[k]||"", onChange: v => setF(p=>({...p,[k]:v})) });
@@ -4702,6 +4785,24 @@ const AEditProfile = ({ client, db, setDb }) => {
               </button>
             </div>
             <div style={{ fontSize: 11, color: t.textSub, marginTop: 6 }}>Envía esta contraseña a la clienta para que pueda acceder.</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              <button onClick={sendAccessEmail} disabled={emailStatus === "sending" || emailStatus === "sent"}
+                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "8px 12px", cursor: emailStatus === "sending" || emailStatus === "sent" ? "default" : "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: emailStatus === "sending" ? 0.6 : 1 }}>
+                {emailStatus === "sending" ? "Enviando…" : emailStatus === "sent" ? "✓ Email enviado" : "✉️ Enviar acceso por email"}
+              </button>
+              {client.email && (
+                <a href={accessMailtoHref({ name: client.name, email: cleanEmailOf(client.email), password: newPassword })}
+                  style={{ display: "inline-flex", alignItems: "center", background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", color: t.textSub, fontSize: 12, fontWeight: 700, textDecoration: "none", fontFamily: "inherit" }}>
+                  Abrir en mi correo
+                </a>
+              )}
+            </div>
+            {emailStatus === "notConfigured" && (
+              <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ El email automático aún no está configurado, así que no se ha enviado. Usa «Abrir en mi correo» o copia la contraseña.</div>
+            )}
+            {emailStatus === "error" && (
+              <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ No se pudo enviar el email. Usa «Abrir en mi correo» o copia la contraseña.</div>
+            )}
           </div>
         )}
         <Btn onClick={resetPassword} variant="ghost" size="sm">🔄 Resetear contraseña</Btn>
@@ -4748,9 +4849,9 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
   const { customExercises, currentUser } = useApp();
   const normalizeRoutine = rt => ({
     name: "", days: [], ...(rt && typeof rt === "object" ? rt : {}),
-    days: asArray(rt?.days).filter(Boolean).map(d => ({ name: "Día", coachTip: "", ...d,
-      exercises: asArray(d.exercises).filter(Boolean).map(ex => ({ ...ex,
-        setsList: Array.isArray(ex.setsList) ? ex.setsList.filter(Boolean) : (ex.setsList ?? null) })) })),
+    days: asArray(rt?.days).filter(Boolean).map(d => ({ name: "Día", coachTip: "", ...d, id: d.id || newId("d-"),
+      exercises: asArray(d.exercises).filter(Boolean).map(ex => ({ ...ex, id: ex.id || newId("e-"),
+        setsList: Array.isArray(ex.setsList) ? ex.setsList.filter(Boolean).map(st => ({ ...st, id: st.id || newId("s-") })) : (ex.setsList ?? null) })) })),
   });
   // Base GUARDADA (lo que hay en BD), distinta del editor: subir/quitar el PDF
   // persiste desde aquí para no guardar de rebote cambios sin guardar del editor.
@@ -4854,7 +4955,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
   const setDayName = (i,v) => setR(r=>({...r,days:r.days.map((d,j)=>j===i?{...d,name:v}:d)}));
   // Helper — generate list of detailed series from default values
   const makeSetsList = (numSets, reps, rir = "") => {
-    const n = parseInt(numSets) || 3;
+    const n = Math.min(20, Math.max(1, parseInt(numSets) || 3));
     const arr = [];
     for (let i = 0; i < n; i++) {
       arr.push({ id: newId("s-"), reps: String(reps || "10"), rir: rir });
@@ -5348,38 +5449,7 @@ const ExercisePicker = ({ exercises, onSelect, onAddBlank, onClose }) => {
 };
 
 // ─── Food database (per 100g) ─────────────────────────────────────────────────
-const FOOD_DB = [
-  // Proteínas
-  { name:"Whey Protein",       emoji:"🥛", prot:78, fat:4,  carb:6,  kcal:370, cat:"proteina" },
-  { name:"Claras de huevo",    emoji:"🥚", prot:11, fat:0,  carb:1,  kcal:52,  cat:"proteina" },
-  { name:"Huevos enteros",     emoji:"🍳", prot:13, fat:11, carb:1,  kcal:155, cat:"proteina" },
-  { name:"Pollo / Pavo",       emoji:"🍗", prot:23, fat:2,  carb:0,  kcal:110, cat:"proteina" },
-  { name:"Ternera (magra)",    emoji:"🥩", prot:21, fat:6,  carb:0,  kcal:160, cat:"proteina" },
-  { name:"Pescado blanco",     emoji:"🐟", prot:18, fat:1,  carb:0,  kcal:82,  cat:"proteina" },
-  { name:"Gambas",             emoji:"🍤", prot:20, fat:1,  carb:1,  kcal:95,  cat:"proteina" },
-  { name:"Salmón ahumado",     emoji:"🐠", prot:21, fat:10, carb:0,  kcal:180, cat:"proteina" },
-  { name:"Jamón serrano",      emoji:"🥓", prot:28, fat:8,  carb:0,  kcal:190, cat:"proteina" },
-  { name:"Yogur de proteína",  emoji:"🥛", prot:10, fat:0,  carb:5,  kcal:60,  cat:"proteina" },
-  // Carbohidratos
-  { name:"Arroz (seco)",       emoji:"🍚", prot:7,  fat:1,  carb:78, kcal:350, cat:"carbohidrato" },
-  { name:"Pasta (seca)",       emoji:"🍝", prot:12, fat:2,  carb:72, kcal:355, cat:"carbohidrato" },
-  { name:"Avena",              emoji:"🌾", prot:13, fat:7,  carb:60, kcal:365, cat:"carbohidrato" },
-  { name:"Pan",                emoji:"🍞", prot:8,  fat:2,  carb:48, kcal:240, cat:"carbohidrato" },
-  { name:"Patata",             emoji:"🥔", prot:2,  fat:0,  carb:17, kcal:77,  cat:"carbohidrato" },
-  { name:"Boniato",            emoji:"🍠", prot:2,  fat:0,  carb:20, kcal:86,  cat:"carbohidrato" },
-  { name:"Crema de arroz",     emoji:"🍚", prot:7,  fat:1,  carb:80, kcal:360, cat:"carbohidrato" },
-  { name:"Corn Flakes 0%",     emoji:"🌽", prot:7,  fat:1,  carb:84, kcal:370, cat:"carbohidrato" },
-  { name:"Tortitas de trigo",  emoji:"🫓", prot:9,  fat:7,  carb:45, kcal:280, cat:"carbohidrato" },
-  { name:"Fruta (media)",      emoji:"🍎", prot:1,  fat:0,  carb:15, kcal:65,  cat:"carbohidrato" },
-  { name:"Frutos rojos",       emoji:"🫐", prot:1,  fat:0,  carb:10, kcal:45,  cat:"carbohidrato" },
-  // Grasas
-  { name:"AOVE (Aceite)",      emoji:"🫒", prot:0,  fat:100,carb:0,  kcal:884, cat:"grasa" },
-  { name:"Crema cacahuete",    emoji:"🥜", prot:24, fat:50, carb:15, kcal:600, cat:"grasa" },
-  { name:"Frutos secos",       emoji:"🥜", prot:20, fat:54, carb:7,  kcal:600, cat:"grasa" },
-  { name:"Aguacate",           emoji:"🥑", prot:2,  fat:15, carb:8,  kcal:160, cat:"grasa" },
-  { name:"Chocolate 85%",      emoji:"🍫", prot:9,  fat:45, carb:19, kcal:580, cat:"grasa" },
-  { name:"Queso Havarti",      emoji:"🧀", prot:20, fat:30, carb:1,  kcal:350, cat:"grasa" },
-];
+
 
 // ─── Exercise database ────────────────────────────────────────────────────────
 const EXERCISE_DB = [
@@ -5471,75 +5541,21 @@ const MUSCLE_GROUPS = [
   { key: "otro",    label: "💪 Otro",   color: "#a8a8a8" },
 ];
 
-// ─── AEditDiet — admin diet editor (v2.0 — auto sections + auto macros) ──────
-const AEditDiet = ({ client, diet: init, db, setDb }) => {
-  const { customFoods } = useApp();
+// ─── AEditDiet — dieta en PDF (el editor de dieta se eliminó: PDF-only) ─────
+const AEditDiet = ({ client, diet: init, setDb }) => {
   const emptyDiet = { name:"", meals:[] };
-  // Nulos anidados fuera (meals/sections/items/components pueden venir null de BD)
   const normalizeDiet = dt => {
     const base = { ...emptyDiet, ...(dt && typeof dt === "object" ? dt : {}) };
-    return { ...base, meals: asArray(base.meals).filter(Boolean).map(m => ({ ...m,
-      sections: asArray(m.sections).filter(Boolean).map(sec => ({ ...sec,
-        items: asArray(sec.items).filter(Boolean).map(i => ({ ...i,
-          components: Array.isArray(i.components) ? i.components.filter(Boolean) : i.components })) })) })) };
+    return { ...base, meals: asArray(base.meals).filter(Boolean) };
   };
   const [d, setD] = useState(() => normalizeDiet(init));
-  // Base GUARDADA para persistir el PDF sin arrastrar cambios del editor
   const savedDietRef = useRef(normalizeDiet(init));
   useEffect(() => { savedDietRef.current = normalizeDiet(init); }, [init]);
-  const [saved, setSaved] = useState(false);
-  const [openMeal, setOpenMeal] = useState(null);
   const [pdfUploading, setPdfUploading] = useState(false);
   const [pdfError, setPdfError] = useState("");
   const pdfInputRef = useRef(null);
-  useEffect(() => { setD(normalizeDiet(init)); setSaved(false); setOpenMeal(null); }, [client.id]);
+  useEffect(() => { setD(normalizeDiet(init)); }, [client.id]);
 
-  // Combined food DB: built-in + custom
-  const ALL_FOODS = [...FOOD_DB, ...(customFoods || []).map(f => ({
-    name: f.name, emoji: f.emoji || "🍽️",
-    prot: +f.prot, carb: +f.carb, fat: +f.fat, kcal: +f.kcal,
-    cat: f.cat, custom: true,
-  }))];
-
-  // Auto-calculate totals — only counts first option (A) of each section since options are alternatives
-  const totals = (() => {
-    let kcal = 0, prot = 0, carb = 0, fat = 0;
-    (d.meals || []).forEach(m => {
-      (m.sections || []).forEach(s => {
-        const firstItem = s.items?.[0];
-        if (firstItem?.macros) {
-          kcal += +firstItem.macros.kcal || 0;
-          prot += +firstItem.macros.prot || 0;
-          carb += +firstItem.macros.carb || 0;
-          fat  += +firstItem.macros.fat  || 0;
-        }
-      });
-    });
-    return { kcal: Math.round(kcal), prot: prot.toFixed(0), carb: carb.toFixed(0), fat: fat.toFixed(0) };
-  })();
-
-  const save = async () => {
-    // Strip empty veggies/fruits sections to keep stored diets clean.
-    // Other sections (protein/carbs/fat) are kept even if empty for backwards compat.
-    const cleanedMeals = (d.meals || []).map(m => ({
-      ...m,
-      sections: (m.sections || []).filter(s => {
-        if ((s.type === "veggies" || s.type === "fruits") && (!s.items || s.items.length === 0)) return false;
-        return true;
-      }),
-    }));
-    const dietToSave = { ...d, meals: cleanedMeals };
-    const dietWithTotals = { ...dietToSave, calories: +totals.kcal, protein: +totals.prot, carbs: +totals.carb, fat: +totals.fat };
-    const res = await sb.upsert("client_data", { client_id: client.id, diet_json: dietWithTotals, updated_at: new Date().toISOString() });
-    if (!res) return alert(sbErr("No se pudo guardar la dieta"));
-    savedDietRef.current = dietWithTotals;
-    setDb(p=>({...p,diets:{...p.diets,[client.id]:dietWithTotals}}));
-    setSaved(true); setTimeout(()=>setSaved(false),2000);
-  };
-
-  // ─── Dieta en PDF: subir a Supabase Storage (bucket checkin-photos, carpeta dietas/) ───
-  // Persiste SOLO el cambio de PDF sobre la base guardada; en el editor solo
-  // se refleja el campo PDF, sin guardar cambios sin guardar del editor.
   const persistDietPdf = async (pdf) => {
     const base = stripPdfFields(savedDietRef.current);
     const nextDiet = pdf
@@ -5583,7 +5599,6 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
       const ok = await persistDietPdf({ pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
       if (!ok) { await deleteStoragePath(path); return; }
       if (oldUrl && oldUrl !== pdfUrl) await deleteStorageUrl(oldUrl);
-      setSaved(true); setTimeout(()=>setSaved(false),2000);
     } catch (err) {
       setPdfError("No se pudo subir el PDF. " + (err?.message || ""));
       logError("diet_pdf.upload", err?.message || String(err), `client=${client.id}`, err?.stack || "");
@@ -5602,375 +5617,6 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
     await deleteStorageUrl(oldUrl);
   };
 
-  // Create meal with default 3 sections: protein / carb / fat
-  const addMeal = () => {
-    const id = newId("m-");
-    const newMeal = {
-      id, title: `Comida ${(d.meals?.length || 0) + 1}`, subtitle: "", time: "",
-      sections: [
-        { id: newId("s-"), type: "protein", title: "Proteínas", items: [] },
-        { id: newId("s-"), type: "carbs",   title: "Hidratos",  items: [] },
-        { id: newId("s-"), type: "fat",     title: "Grasas",    items: [] },
-        { id: newId("s-"), type: "veggies", title: "Verduras",  items: [] },
-        { id: newId("s-"), type: "fruits",  title: "Frutas",    items: [] },
-      ],
-    };
-    setD(p => ({ ...p, meals: [...(p.meals || []), newMeal] }));
-    setOpenMeal(id);
-  };
-  const rmMeal = id => setD(p => ({ ...p, meals: p.meals.filter(m => m.id !== id) }));
-  const updMeal = (id, k, v) => setD(p => ({ ...p, meals: p.meals.map(m => m.id === id ? { ...m, [k]: v } : m) }));
-
-  // Add food item from database with automatic macros
-  const addFoodItem = (mealId, secId, food, grams) => {
-    const g = +grams || 100;
-    const macros = {
-      kcal: Math.round((food.kcal * g) / 100),
-      prot: ((food.prot * g) / 100).toFixed(1),
-      carb: ((food.carb * g) / 100).toFixed(1),
-      fat:  ((food.fat  * g) / 100).toFixed(1),
-    };
-    const iid = newId("i-");
-    const newItem = { id: iid, name: food.name, emoji: food.emoji, amount: `${g}g`, grams: g, foodName: food.name, macros };
-
-    setD(p => ({ ...p, meals: (p.meals || []).map(m => {
-      if (m.id !== mealId) return m;
-      const sections = m.sections || [];
-      // Section already exists
-      if (sections.find(s => s.id === secId)) {
-        return { ...m, sections: sections.map(s => s.id !== secId ? s : { ...s, items: [...s.items, newItem] }) };
-      }
-      // Section is a placeholder — materialize it
-      const match = secId.match(/^s-(\w+)-/);
-      if (match) {
-        const type = match[1];
-        const titleMap = { protein: "Proteínas", carbs: "Hidratos", fat: "Grasas", veggies: "Verduras", fruits: "Frutas" };
-        return { ...m, sections: [...sections, { id: "s-" + type + "-" + mealId, type, title: titleMap[type] || type, items: [newItem] }] };
-      }
-      return m;
-    }) }));
-  };
-
-  // Add a second+ component to an existing option (makes it a combination)
-  const addComponentToItem = (mealId, secId, iid, food, grams) => {
-    const g = +grams || 100;
-    const newComponent = {
-      id: newId("c-"),
-      foodName: food.name, name: food.name, emoji: food.emoji,
-      grams: g,
-      macros: {
-        kcal: Math.round((food.kcal * g) / 100),
-        prot: ((food.prot * g) / 100).toFixed(1),
-        carb: ((food.carb * g) / 100).toFixed(1),
-        fat:  ((food.fat  * g) / 100).toFixed(1),
-      },
-    };
-    setD(p => ({ ...p, meals: p.meals.map(m => m.id !== mealId ? m : { ...m, sections: m.sections.map(s => s.id !== secId ? s : { ...s, items: s.items.map(i => {
-      if (i.id !== iid) return i;
-      // Initialize components with the current item if not present
-      const existingComponents = i.components || [{ id: "c0_" + i.id, foodName: i.foodName, name: i.name, emoji: i.emoji, grams: i.grams, macros: i.macros }];
-      const allComponents = [...existingComponents, newComponent];
-      // Sum macros
-      const totalMacros = allComponents.reduce((acc, c) => ({
-        kcal: acc.kcal + (+c.macros?.kcal || 0),
-        prot: +(acc.prot + (+c.macros?.prot || 0)).toFixed(1),
-        carb: +(acc.carb + (+c.macros?.carb || 0)).toFixed(1),
-        fat:  +(acc.fat  + (+c.macros?.fat  || 0)).toFixed(1),
-      }), { kcal: 0, prot: 0, carb: 0, fat: 0 });
-      return { ...i, components: allComponents, macros: {
-        kcal: Math.round(totalMacros.kcal),
-        prot: totalMacros.prot.toFixed(1),
-        carb: totalMacros.carb.toFixed(1),
-        fat: totalMacros.fat.toFixed(1),
-      } };
-    }) }) }) }));
-  };
-
-  // Update grams of a specific component within a combined option
-  const updComponentGrams = (mealId, secId, iid, compId, newGrams) => {
-    setD(p => ({ ...p, meals: p.meals.map(m => m.id !== mealId ? m : { ...m, sections: m.sections.map(s => s.id !== secId ? s : { ...s, items: s.items.map(i => {
-      if (i.id !== iid || !i.components) return i;
-      const updatedComponents = i.components.map(c => {
-        if (c.id !== compId) return c;
-        const food = ALL_FOODS.find(f => f.name === c.foodName);
-        if (!food) return { ...c, grams: +newGrams };
-        const g = +newGrams || 0;
-        return { ...c, grams: g, macros: {
-          kcal: Math.round((food.kcal * g) / 100),
-          prot: ((food.prot * g) / 100).toFixed(1),
-          carb: ((food.carb * g) / 100).toFixed(1),
-          fat:  ((food.fat  * g) / 100).toFixed(1),
-        } };
-      });
-      const totalMacros = updatedComponents.reduce((acc, c) => ({
-        kcal: acc.kcal + (+c.macros?.kcal || 0),
-        prot: +(acc.prot + (+c.macros?.prot || 0)).toFixed(1),
-        carb: +(acc.carb + (+c.macros?.carb || 0)).toFixed(1),
-        fat:  +(acc.fat  + (+c.macros?.fat  || 0)).toFixed(1),
-      }), { kcal: 0, prot: 0, carb: 0, fat: 0 });
-      return { ...i, components: updatedComponents, macros: {
-        kcal: Math.round(totalMacros.kcal),
-        prot: totalMacros.prot.toFixed(1),
-        carb: totalMacros.carb.toFixed(1),
-        fat: totalMacros.fat.toFixed(1),
-      } };
-    }) }) }) }));
-  };
-
-  // Remove a component from a combined option
-  const rmComponent = (mealId, secId, iid, compId) => {
-    setD(p => ({ ...p, meals: p.meals.map(m => m.id !== mealId ? m : { ...m, sections: m.sections.map(s => s.id !== secId ? s : { ...s, items: s.items.map(i => {
-      if (i.id !== iid || !i.components) return i;
-      const remaining = i.components.filter(c => c.id !== compId);
-      if (remaining.length === 0) return i; // Can't remove last component this way
-      if (remaining.length === 1) {
-        // Convert back to simple item
-        const c = remaining[0];
-        return { ...i, components: undefined, name: c.name, emoji: c.emoji, foodName: c.foodName, grams: c.grams, amount: `${c.grams}g`, macros: c.macros };
-      }
-      const totalMacros = remaining.reduce((acc, c) => ({
-        kcal: acc.kcal + (+c.macros?.kcal || 0),
-        prot: +(acc.prot + (+c.macros?.prot || 0)).toFixed(1),
-        carb: +(acc.carb + (+c.macros?.carb || 0)).toFixed(1),
-        fat:  +(acc.fat  + (+c.macros?.fat  || 0)).toFixed(1),
-      }), { kcal: 0, prot: 0, carb: 0, fat: 0 });
-      return { ...i, components: remaining, macros: {
-        kcal: Math.round(totalMacros.kcal),
-        prot: totalMacros.prot.toFixed(1),
-        carb: totalMacros.carb.toFixed(1),
-        fat: totalMacros.fat.toFixed(1),
-      } };
-    }) }) }) }));
-  };
-
-  const rmItem = (mealId, secId, iid) => setD(p => ({ ...p, meals: p.meals.map(m => m.id !== mealId ? m : { ...m, sections: m.sections.map(s => s.id !== secId ? s : { ...s, items: s.items.filter(i => i.id !== iid) }) }) }));
-
-  const updItemGrams = (mealId, secId, iid, newGrams) => {
-    setD(p => ({ ...p, meals: p.meals.map(m => m.id !== mealId ? m : { ...m, sections: m.sections.map(s => s.id !== secId ? s : { ...s, items: s.items.map(i => {
-      if (i.id !== iid) return i;
-      const food = ALL_FOODS.find(f => f.name === i.foodName);
-      if (!food) return { ...i, amount: `${newGrams}g`, grams: +newGrams };
-      const g = +newGrams || 0;
-      return { ...i, amount: `${g}g`, grams: g, macros: {
-        kcal: Math.round((food.kcal * g) / 100),
-        prot: ((food.prot * g) / 100).toFixed(1),
-        carb: ((food.carb * g) / 100).toFixed(1),
-        fat:  ((food.fat  * g) / 100).toFixed(1),
-      } };
-    }) }) }) }));
-  };
-
-  const si = { background:t.bg, border:`1px solid ${t.border}`, borderRadius:8, padding:"8px 10px", color:t.text, fontSize:12, fontFamily:"inherit", outline:"none" };
-
-  // Map section type to category label and color
-  const secConfig = {
-    protein: { label: "🥩 Proteínas", cat: "proteina",     color: "#e05a5a", border: "rgba(224,90,90,0.25)" },
-    carbs:   { label: "🍚 Hidratos",  cat: "carbohidrato", color: "#f0a030", border: "rgba(240,160,48,0.25)" },
-    fat:     { label: "🥑 Grasas",    cat: "grasa",        color: "#8ac942", border: "rgba(138,201,66,0.25)" },
-    veggies: { label: "🥗 Verduras",  cat: "verdura",      color: "#5fb98e", border: "rgba(95,185,142,0.25)" },
-    fruits:  { label: "🍓 Frutas",    cat: "fruta",        color: "#e58cc4", border: "rgba(229,140,196,0.25)" },
-  };
-
-  // Helper: calculate macros for a food + grams
-  const calcMacros = (foodName, grams) => {
-    const food = ALL_FOODS.find(f => f.name === foodName);
-    if (!food) return null;
-    const g = +grams;
-    return {
-      kcal: Math.round((food.kcal * g) / 100),
-      prot: ((food.prot * g) / 100).toFixed(1),
-      carb: ((food.carb * g) / 100).toFixed(1),
-      fat:  ((food.fat  * g) / 100).toFixed(1),
-    };
-  };
-
-  // Helper: create a food item
-  const mkItem = (foodName, grams) => {
-    const food = ALL_FOODS.find(f => f.name === foodName);
-    if (!food) return null;
-    return {
-      id: newId("i-"),
-      name: food.name, emoji: food.emoji, amount: `${grams}g`, grams: +grams,
-      foodName: food.name, macros: calcMacros(foodName, grams),
-    };
-  };
-
-  // Generate base diet — woman 1800 kcal
-  // Default meals — used as fallback if Supabase is empty
-  const DEFAULT_FEMALE_MEALS = () => [
-    { id: "m1", title: "Comida 1", subtitle: "Desayuno", time: "08:00",
-      sections: [
-        { id: "s-p-m1", type: "protein", title: "Proteínas", items: [mkItem("Claras de huevo", 200), mkItem("Huevos enteros", 100)].filter(Boolean) },
-        { id: "s-c-m1", type: "carbs",   title: "Hidratos",  items: [mkItem("Avena", 50), mkItem("Pan", 60)].filter(Boolean) },
-        { id: "s-f-m1", type: "fat",     title: "Grasas",    items: [mkItem("Crema cacahuete", 15), mkItem("Aguacate", 50)].filter(Boolean) },
-      ],
-    },
-    { id: "m2", title: "Comida 2", subtitle: "Almuerzo", time: "14:00",
-      sections: [
-        { id: "s-p-m2", type: "protein", title: "Proteínas", items: [mkItem("Pollo / Pavo", 130), mkItem("Ternera (magra)", 120)].filter(Boolean) },
-        { id: "s-c-m2", type: "carbs",   title: "Hidratos",  items: [mkItem("Arroz (seco)", 70), mkItem("Pasta (seca)", 65)].filter(Boolean) },
-        { id: "s-f-m2", type: "fat",     title: "Grasas",    items: [mkItem("AOVE (Aceite)", 10), mkItem("Aguacate", 60)].filter(Boolean) },
-      ],
-    },
-    { id: "m3", title: "Comida 3", subtitle: "Cena", time: "21:00",
-      sections: [
-        { id: "s-p-m3", type: "protein", title: "Proteínas", items: [mkItem("Pescado blanco", 180), mkItem("Salmón ahumado", 120)].filter(Boolean) },
-        { id: "s-c-m3", type: "carbs",   title: "Hidratos",  items: [mkItem("Patata", 250), mkItem("Boniato", 220)].filter(Boolean) },
-        { id: "s-f-m3", type: "fat",     title: "Grasas",    items: [mkItem("AOVE (Aceite)", 10), mkItem("Queso Havarti", 25)].filter(Boolean) },
-      ],
-    },
-    { id: "m4", title: "Comida Post-Entreno", subtitle: "Después del entrenamiento", time: "18:00",
-      sections: [
-        { id: "s-p-m4", type: "protein", title: "Proteínas", items: [mkItem("Whey Protein", 30), mkItem("Yogur de proteína", 200)].filter(Boolean) },
-        { id: "s-c-m4", type: "carbs",   title: "Hidratos",  items: [mkItem("Crema de arroz", 50), mkItem("Corn Flakes 0%", 50)].filter(Boolean) },
-        { id: "s-f-m4", type: "fat",     title: "Grasas",    items: [mkItem("Frutos secos", 30), mkItem("Chocolate 85%", 20)].filter(Boolean) },
-      ],
-    },
-  ];
-
-  const DEFAULT_MALE_MEALS = () => [
-    { id: "m1", title: "Comida 1", subtitle: "Desayuno", time: "08:00",
-      sections: [
-        { id: "s-p-m1", type: "protein", title: "Proteínas", items: [mkItem("Claras de huevo", 250), mkItem("Huevos enteros", 150)].filter(Boolean) },
-        { id: "s-c-m1", type: "carbs",   title: "Hidratos",  items: [mkItem("Avena", 80), mkItem("Pan", 100)].filter(Boolean) },
-        { id: "s-f-m1", type: "fat",     title: "Grasas",    items: [mkItem("Crema cacahuete", 20), mkItem("Aguacate", 70)].filter(Boolean) },
-      ],
-    },
-    { id: "m2", title: "Comida 2", subtitle: "Almuerzo", time: "14:00",
-      sections: [
-        { id: "s-p-m2", type: "protein", title: "Proteínas", items: [mkItem("Pollo / Pavo", 250), mkItem("Ternera (magra)", 230)].filter(Boolean) },
-        { id: "s-c-m2", type: "carbs",   title: "Hidratos",  items: [mkItem("Arroz (seco)", 110), mkItem("Pasta (seca)", 100)].filter(Boolean) },
-        { id: "s-f-m2", type: "fat",     title: "Grasas",    items: [mkItem("AOVE (Aceite)", 12), mkItem("Aguacate", 80)].filter(Boolean) },
-      ],
-    },
-    { id: "m3", title: "Comida 3", subtitle: "Cena", time: "21:00",
-      sections: [
-        { id: "s-p-m3", type: "protein", title: "Proteínas", items: [mkItem("Pescado blanco", 300), mkItem("Salmón ahumado", 200)].filter(Boolean) },
-        { id: "s-c-m3", type: "carbs",   title: "Hidratos",  items: [mkItem("Patata", 450), mkItem("Boniato", 400)].filter(Boolean) },
-        { id: "s-f-m3", type: "fat",     title: "Grasas",    items: [mkItem("AOVE (Aceite)", 12), mkItem("Queso Havarti", 35)].filter(Boolean) },
-      ],
-    },
-    { id: "m4", title: "Comida Post-Entreno", subtitle: "Después del entrenamiento", time: "18:00",
-      sections: [
-        { id: "s-p-m4", type: "protein", title: "Proteínas", items: [mkItem("Whey Protein", 60), mkItem("Yogur de proteína", 400)].filter(Boolean) },
-        { id: "s-c-m4", type: "carbs",   title: "Hidratos",  items: [mkItem("Crema de arroz", 80), mkItem("Corn Flakes 0%", 80)].filter(Boolean) },
-        { id: "s-f-m4", type: "fat",     title: "Grasas",    items: [mkItem("Frutos secos", 30), mkItem("Chocolate 85%", 25)].filter(Boolean) },
-      ],
-    },
-  ];
-
-  // Load base diet from Supabase, fallback to default
-  const loadAndApplyBaseDiet = async (baseDietId, defaultMeals, name) => {
-    if (d.meals && d.meals.length > 0) {
-      if (!confirm("Esto sustituirá la dieta actual. ¿Continuar?")) return;
-    }
-    const rows = await sb.select("base_diets", `?id=eq.${baseDietId}`);
-    if (!Array.isArray(rows)) {
-      // Si falla la carga NO aplicar la de fábrica: podría pisar la personalizada
-      alert("No se pudo cargar la dieta base guardada. No se ha aplicado nada; inténtalo de nuevo.");
-      return;
-    }
-    let meals;
-    if (rows.length && Array.isArray(rows[0].meals) && rows[0].meals.length > 0) {
-      meals = normalizeDiet({ meals: rows[0].meals }).meals;
-    } else {
-      meals = defaultMeals();
-    }
-    setD(p => ({ ...p, name: p.name || name, meals }));
-    setOpenMeal(meals[0]?.id);
-  };
-
-  const generateBase1800 = () => loadAndApplyBaseDiet("female-1800", DEFAULT_FEMALE_MEALS, "Dieta Base Mujer 1800 kcal");
-  const generateBase3000 = () => loadAndApplyBaseDiet("male-3000",   DEFAULT_MALE_MEALS,   "Dieta Base Hombre 3000 kcal");
-
-  // ─── Templates ─────────────────────────────────────────────────────────
-  const { currentUser } = useApp();
-  const [showTplList, setShowTplList] = useState(false);
-  const [myTemplates, setMyTemplates] = useState([]);
-
-  const saveAsTemplate = async () => {
-    if (!d.meals || d.meals.length === 0) {
-      alert("La dieta está vacía, no hay nada que guardar.");
-      return;
-    }
-    const name = prompt("Nombre de la plantilla:", d.name || "");
-    if (!name || !name.trim()) return;
-    const genderOpt = prompt("¿Para qué género? Escribe: hombre / mujer / ambos", "ambos");
-    if (genderOpt === null) return;
-    const gender = { hombre: "male", mujer: "female", ambos: "any" }[normName(genderOpt)];
-    if (!gender) return alert("Género no válido: escribe hombre, mujer o ambos. No se ha guardado la plantilla.");
-    try {
-      const res = await sb.insert("diet_templates", {
-        id: newId(""), // uuid en BD: sin prefijo
-        name: name.trim(),
-        gender,
-        diet_json: stripPdfFields(d),
-        created_by: currentUser?.id || null,
-        created_by_name: currentUser?.name || null,
-      });
-      if (!res) return alert(sbErr("No se pudo guardar la plantilla"));
-      alert(`✓ Plantilla "${name}" guardada. Disponible para todos los admins.`);
-    } catch (e) {
-      alert("Error al guardar la plantilla: " + (e?.message || "desconocido"));
-      logError("diet_template.save", e?.message || String(e), "Save template", e?.stack || "");
-    }
-  };
-
-  const loadTemplates = async () => {
-    try {
-      // Filter by client gender if set
-      let filter = "?order=created_at.desc";
-      if (client.gender === "female") filter = "?gender=in.(female,any)&order=created_at.desc";
-      if (client.gender === "male")   filter = "?gender=in.(male,any)&order=created_at.desc";
-      const rows = await sb.select("diet_templates", filter);
-      if (!Array.isArray(rows)) { alert("No se pudieron cargar las plantillas. Inténtalo de nuevo."); return; }
-      setMyTemplates(rows);
-      setShowTplList(true);
-    } catch (e) {
-      alert("Error al cargar plantillas");
-    }
-  };
-
-  const applyTemplate = (tpl) => {
-    if (d.meals && d.meals.length > 0) {
-      if (!confirm(`Esto sustituirá la dieta actual con la plantilla "${tpl.name}". ¿Continuar?`)) return;
-    }
-    const diet = tpl.diet_json || {};
-    // Generate new IDs so meals don't clash
-    const newMeals = asArray(diet.meals).filter(Boolean).map(m => {
-      const newMealId = newId("m-");
-      return {
-        ...m,
-        id: newMealId,
-        sections: asArray(m.sections).filter(Boolean).map(sec => ({
-          ...sec,
-          id: "s-" + sec.type + "-" + newMealId,
-          items: asArray(sec.items).filter(Boolean).map(i => ({
-            ...i,
-            id: newId("i-"),
-            components: Array.isArray(i.components)
-              ? i.components.filter(Boolean).map(c => ({ ...c, id: newId("c-") }))
-              : i.components,
-          })),
-        })),
-      };
-    });
-    setD(p => ({
-      ...p,
-      name: diet.name || tpl.name,
-      notes: diet.notes || "",
-      meals: newMeals,
-    }));
-    setOpenMeal(newMeals[0]?.id);
-    setShowTplList(false);
-  };
-
-  const deleteTemplate = async (tplId, tplName) => {
-    if (!confirm(`¿Eliminar la plantilla "${tplName}"? Esta acción no se puede deshacer.`)) return;
-    const ok = await sb.remove("diet_templates", "id", tplId);
-    if (!ok) return alert(sbErr("No se pudo eliminar la plantilla"));
-    setMyTemplates(p => p.filter(t => t.id !== tplId));
-  };
 
   return (
     <div>
@@ -6018,106 +5664,6 @@ const AEditDiet = ({ client, diet: init, db, setDb }) => {
   );
 };
 
-// ─── FoodSelector — picks a food from a filtered list + grams ────────────────
-const FoodSelector = ({ foods, onAdd, accentColor, nextLetter }) => {
-  const [selectedName, setSelectedName] = useState("");
-  const [grams, setGrams] = useState(100);
-
-  const handleAdd = () => {
-    const food = foods.find(f => f.name === selectedName);
-    if (!food || !grams) return;
-    onAdd(food, grams);
-    setSelectedName(""); setGrams(100);
-  };
-
-  const si = { background: t.bg, border: `1px solid ${t.border}`, borderRadius: 8, padding: "10px 12px", color: t.text, fontSize: 13, fontFamily: "inherit", outline: "none" };
-
-  return (
-    <div style={{ background: "rgba(255,255,255,0.03)", border: `1.5px dashed ${t.border}`, borderRadius: 10, padding: 10, marginTop: 4 }}>
-      <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.04em", marginBottom: 8 }}>+ AÑADIR OPCIÓN {nextLetter}</div>
-      <select aria-label="Elige un alimento" value={selectedName} onChange={e => setSelectedName(e.target.value)}
-        style={{ ...si, width: "100%", boxSizing: "border-box", marginBottom: 8, color: selectedName ? t.text : t.textDim }}>
-        <option value="">Elige un alimento...</option>
-        {foods.map(f => <option key={f.name} value={f.name}>{f.emoji} {f.name}</option>)}
-      </select>
-      {selectedName && (
-        <>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 8 }}>
-            <button onClick={() => setGrams(g => Math.max(0, (+g) - 5))}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
-              −
-            </button>
-            <div style={{ background: t.bgElevated, borderRadius: 8, padding: "8px 16px", minWidth: 80, textAlign: "center" }}>
-              <div style={{ fontSize: 16, fontWeight: 900, color: accentColor, letterSpacing: "-0.02em" }}>{grams}<span style={{ fontSize: 11, color: t.textSub, fontWeight: 700, marginLeft: 2 }}>g</span></div>
-            </div>
-            <button onClick={() => setGrams(g => (+g) + 5)}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 8, width: 40, height: 40, cursor: "pointer", color: t.text, fontSize: 18, fontWeight: 900 }}>
-              +
-            </button>
-          </div>
-          <button onClick={handleAdd}
-            style={{ width: "100%", background: accentColor, border: "none", borderRadius: 8, padding: "10px", cursor: "pointer", color: "white", fontSize: 13, fontWeight: 800, fontFamily: "inherit" }}>
-            ✓ Añadir Opción {nextLetter}
-          </button>
-        </>
-      )}
-    </div>
-  );
-};
-
-// ─── AddComponentSelector — add another food to an existing option ───────────
-const AddComponentSelector = ({ foods, onAdd, accentColor }) => {
-  const [open, setOpen] = useState(false);
-  const [selectedName, setSelectedName] = useState("");
-  const [grams, setGrams] = useState(100);
-
-  const handleAdd = () => {
-    const food = foods.find(f => f.name === selectedName);
-    if (!food || !grams) return;
-    onAdd(food, grams);
-    setSelectedName(""); setGrams(100); setOpen(false);
-  };
-
-  const si = { background: t.bg, border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px", color: t.text, fontSize: 12, fontFamily: "inherit", outline: "none" };
-
-  if (!open) {
-    return (
-      <button onClick={() => setOpen(true)}
-        style={{ width: "100%", background: "none", border: `1px dashed ${t.border}`, borderRadius: 8, padding: "8px 10px", marginTop: 6, cursor: "pointer", color: t.textSub, fontSize: 11, fontWeight: 700, fontFamily: "inherit" }}>
-        + Añadir otro alimento a esta opción
-      </button>
-    );
-  }
-
-  return (
-    <div style={{ background: "rgba(255,255,255,0.03)", border: `1.5px dashed ${t.border}`, borderRadius: 8, padding: 10, marginTop: 6 }}>
-      <select aria-label="Elige un alimento" value={selectedName} onChange={e => setSelectedName(e.target.value)} autoFocus
-        style={{ ...si, width: "100%", boxSizing: "border-box", marginBottom: 8 }}>
-        <option value="">Elige un alimento...</option>
-        {foods.map(f => <option key={f.name} value={f.name}>{f.emoji} {f.name}</option>)}
-      </select>
-      {selectedName && (
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, justifyContent: "center" }}>
-          <button onClick={() => setGrams(g => Math.max(0, (+g) - 5))}
-            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 6, width: 30, height: 30, cursor: "pointer", color: t.text, fontSize: 14, fontWeight: 900 }}>−</button>
-          <div style={{ background: t.bgElevated, borderRadius: 6, padding: "6px 12px", minWidth: 60, textAlign: "center", fontSize: 13, fontWeight: 900, color: accentColor }}>{grams}<span style={{ fontSize: 10, color: t.textSub, marginLeft: 2 }}>g</span></div>
-          <button onClick={() => setGrams(g => (+g) + 5)}
-            style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 6, width: 30, height: 30, cursor: "pointer", color: t.text, fontSize: 14, fontWeight: 900 }}>+</button>
-        </div>
-      )}
-      <div style={{ display: "flex", gap: 6 }}>
-        <button onClick={handleAdd} disabled={!selectedName}
-          style={{ flex: 1, background: selectedName ? accentColor : t.bgElevated, border: "none", borderRadius: 8, padding: "8px", cursor: selectedName ? "pointer" : "not-allowed", color: "white", fontSize: 12, fontWeight: 800, fontFamily: "inherit", opacity: selectedName ? 1 : 0.4 }}>
-          ✓ Añadir
-        </button>
-        <button onClick={() => { setOpen(false); setSelectedName(""); }}
-          style={{ background: "none", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 12px", cursor: "pointer", color: t.textSub, fontSize: 11, fontFamily: "inherit" }}>
-          Cancelar
-        </button>
-      </div>
-    </div>
-  );
-};
 
 const AWeightTab = ({ client, weights: rawWeights, db, setDb }) => {
   const weights = asArray(rawWeights);
@@ -6259,6 +5805,10 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
   });
   const [copied, setCopied] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [sendEmail, setSendEmail] = useState(true);
+  // Tras crear: pantalla de resultado para no perder la contraseña generada
+  // y decir con claridad si el email salió o aún no hay servicio.
+  const [createdInfo, setCreatedInfo] = useState(null);
   const fld = k => ({ value: f[k], onChange: v => setF(p=>({...p,[k]:v})) });
 
   const generatePassword = () => {
@@ -6276,6 +5826,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     if (creating) return;
     if(!f.name.trim()||!f.email.trim()||!f.password) return alert("Nombre, usuario y contraseña son obligatorios");
     if (f.password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
+    if (sendEmail && validateEmail(f.email, { required: true })) return alert("Para enviar el email de acceso, el usuario debe ser un email válido");
     // Check for duplicate username
     const cleanEmail = cleanEmailOf(f.email);
     if (db.clients.some(c => cleanEmailOf(c.email) === cleanEmail)) {
@@ -6314,8 +5865,46 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
       });
       if (!reqRes) alert("Clienta creada, pero la solicitud no se pudo marcar como aceptada. Márcala a mano en Solicitudes.");
     }
-    onDone();
+    let emailResult = null;
+    if (sendEmail) {
+      emailResult = await requestAccessEmail({ name: f.name.trim(), email: cleanEmail, password: f.password });
+    }
+    setCreatedInfo({ name: f.name.trim(), email: cleanEmail, password: f.password, emailResult });
   };
+
+  if (createdInfo) {
+    const er = createdInfo.emailResult;
+    return (
+      <Card>
+        <div style={{ fontSize: 16, fontWeight: 800, color: t.text, marginBottom: 8 }}>✅ Clienta creada</div>
+        <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.6, marginBottom: 12 }}>
+          Usuario: <strong style={{ color: t.text }}>{createdInfo.email}</strong><br/>
+          Contraseña: <strong style={{ color: t.text, fontFamily: "monospace", letterSpacing: "0.06em" }}>{createdInfo.password}</strong>
+        </div>
+        {er?.ok && (
+          <div style={{ fontSize: 13, color: t.accent, marginBottom: 12 }}>✉️ Email de acceso enviado a {createdInfo.email}.</div>
+        )}
+        {er && !er.ok && (
+          <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.6, marginBottom: 12 }}>
+            {er.notConfigured
+              ? "⚠️ El email automático aún no está configurado, así que no se ha enviado. Envíalo tú con el botón de abajo o copia la contraseña."
+              : "⚠️ No se pudo enviar el email de acceso. Envíalo tú con el botón de abajo o copia la contraseña."}
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <Btn onClick={async () => {
+            if (await copyText(createdInfo.password)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
+            else alert("No se pudo copiar. Apunta la contraseña manualmente.");
+          }} variant="ghost" size="sm">{copied ? "✓ Copiada" : "📋 Copiar contraseña"}</Btn>
+          <a href={accessMailtoHref(createdInfo)}
+            style={{ display: "inline-flex", alignItems: "center", background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "8px 14px", color: t.accent, fontSize: 12, fontWeight: 700, textDecoration: "none", fontFamily: "inherit" }}>
+            ✉️ Abrir email en mi correo
+          </a>
+          <Btn onClick={onDone} size="sm">Hecho</Btn>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <div>
@@ -6356,6 +5945,16 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
               💡 Copia la contraseña antes de crear la cuenta para enviársela.
             </div>
           )}
+          <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 12, cursor: "pointer" }}>
+            <input type="checkbox" checked={sendEmail} onChange={e => setSendEmail(e.target.checked)}
+              style={{ width: 18, height: 18, marginTop: 1, accentColor: "#e58cc4", flexShrink: 0 }}/>
+            <span style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+              ✉️ Enviarle un email con su usuario y contraseña al crearla
+              <span style={{ display: "block", fontSize: 11, color: t.textDim, marginTop: 2 }}>
+                Si el servicio de email aún no está configurado, te avisará y podrás enviárselo desde tu correo.
+              </span>
+            </span>
+          </label>
         </div>
 
         <div style={{fontSize:12,color:t.textSub,marginBottom:16,lineHeight:1.5}}>
@@ -6442,7 +6041,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     } catch {}
     return { step: 0, a: {} };
   };
-  const initial = loadSaved();
+  const [initial] = useState(loadSaved);
 
   const [step, setStep] = useState(initial.step);
   const [saving, setSaving] = useState(false);
@@ -6451,6 +6050,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
   const [showRestoreMsg, setShowRestoreMsg] = useState(initial.step > 0 || Object.keys(initial.a).length > 0);
   const [busy, setBusy] = useState(false); // prevent double-click
   const [loadingRemote, setLoadingRemote] = useState(true);
+  const [remoteLoadFailed, setRemoteLoadFailed] = useState(false);
 
   const dirtyKeysRef = useRef(new Set()); // campos tocados antes de que llegue lo remoto
   const set = (k, v) => { dirtyKeysRef.current.add(k); setA(p => ({ ...p, [k]: v })); };
@@ -6458,10 +6058,13 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
 
   // Fetch existing answers from Supabase on mount — if exists, merge with local
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}`);
-        if (rows && rows.length > 0 && rows[0].answers && typeof rows[0].answers === "object") {
+        if (cancelled) return;
+        if (!Array.isArray(rows)) { setRemoteLoadFailed(true); return; }
+        if (rows.length > 0 && rows[0].answers && typeof rows[0].answers === "object") {
           const remoteAnswers = rows[0].answers;
           // Lo remoto rellena, pero nunca pisa lo recién escrito (dirty)
           // ni el progreso local ya guardado.
@@ -6474,9 +6077,10 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
           });
           setShowRestoreMsg(true);
         }
-      } catch {}
-      setLoadingRemote(false);
+      } catch { if (!cancelled) setRemoteLoadFailed(true); }
+      finally { if (!cancelled) setLoadingRemote(false); }
     })();
+    return () => { cancelled = true; };
   }, [client.id]);
 
   // Auto-save to localStorage on every change
@@ -6484,15 +6088,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
     try {
       localStorage.setItem(storageKey, JSON.stringify({ step, a }));
     } catch {}
-  }, [step, a]);
-
-  // Anti double-click helper
-  const guardedSet = (k, v) => {
-    if (busy) return;
-    setBusy(true);
-    set(k, v);
-    setTimeout(() => setBusy(false), 300);
-  };
+  }, [step, a, storageKey]);
 
   const sections = [
     // Section 1 — Objetivos
@@ -6688,6 +6284,7 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
 
   const submit = async () => {
     if (saving) return; // prevent double submission
+    if (remoteLoadFailed) { setErr("No se pudieron cargar tus respuestas guardadas. Recarga la app antes de enviar para no perderlas."); return; }
     setSaving(true);
     try {
       // Use upsert on client_id to handle case of re-submitting
@@ -6698,16 +6295,8 @@ const ClientQuestionnaire = ({ client, onDone, onBack }) => {
         completed_at: new Date().toISOString(),
       }, "client_id");
       if (!qRes) throw new Error(sbErr("No se pudo guardar el cuestionario"));
-      // Notify all admins
-      const admins = await sb.select("admins", "?select=id");
-      for (const admin of admins || []) {
-        await sb.insert("admin_notifications", {
-          admin_id: admin.id, type: "questionnaire",
-          title: "Cuestionario completado",
-          body: `${client.name} ha rellenado el cuestionario inicial`,
-          link_type: "client", link_id: client.id, read: false,
-        });
-      }
+      await notifyAllAdmins(null, "questionnaire", "Cuestionario completado",
+        `${client.name} ha rellenado el cuestionario inicial`, "client", client.id);
       // Clear localStorage after successful save
       try { localStorage.removeItem(storageKey); } catch {}
       onDone();
@@ -6896,27 +6485,8 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 // ─── Week utilities ───────────────────────────────────────────────────────────
-const getWeekNumber = (startDate) => {
-  try {
-    const start = new Date(startDate);
-    if (isNaN(start.getTime())) return 1;
-    const now = new Date();
-    return Math.max(1, Math.floor((now - start) / (7 * 24 * 60 * 60 * 1000)) + 1);
-  } catch { return 1; }
-};
 
-const getWeekDateRange = (startDate, weekNum) => {
-  try {
-    const start = new Date(startDate);
-    if (isNaN(start.getTime())) return "";
-    const ws = new Date(start.getTime() + (weekNum - 1) * 7 * 24 * 60 * 60 * 1000);
-    const we = new Date(ws.getTime() + 6 * 24 * 60 * 60 * 1000);
-    const fmt = d => `${d.getDate()}/${d.getMonth() + 1}`;
-    return `${fmt(ws)} – ${fmt(we)}`;
-  } catch { return ""; }
-};
 
-const ciKey = (clientId, weekNum) => `checkin:${clientId}:${weekNum}`;
 
 // ─── Calendar week utilities ──────────────────────────────────────────────────
 // Get Monday of the week containing a given date
@@ -7145,7 +6715,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     sleep: existing?.sleep || "",
     trainingFeel: existing?.trainingFeel || "",
     discomfort: existing?.discomfort || "",
-    externalFactors: existing?.externalFactors || [],
+    externalFactors: asArray(existing?.externalFactors),
     comment: existing?.comment || "",
     // Plantilla Control de Reporte (MUJERES)
     date: er.date || localToday(),
@@ -7204,7 +6774,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       }
       const canvas = document.createElement("canvas");
       canvas.width = w; canvas.height = h;
-      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      const ctx2d = canvas.getContext("2d"); if (!ctx2d) { URL.revokeObjectURL(url); reject(new Error("No se pudo procesar la foto.")); return; } ctx2d.drawImage(img, 0, 0, w, h);
       canvas.toBlob(blob => { URL.revokeObjectURL(url); blob ? resolve(blob) : reject(new Error("No se pudo procesar la foto.")); }, "image/jpeg", 0.75);
     };
     img.src = url;
@@ -7219,7 +6789,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     try {
       const compressed = await compressImage(file);
       const reader = new FileReader();
-      reader.onload = ev => setPhotos(p => ({ ...p, [pose]: ev.target.result }));
+      reader.onload = ev => setPhotos(p => ({ ...p, [pose]: ev.target.result })); reader.onerror = () => {};
       reader.readAsDataURL(compressed);
       setPhotoFiles(p => ({ ...p, [pose]: compressed }));
       setSaveError("");
@@ -7263,7 +6833,9 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     return null;
   };
 
+  const savingRef = useRef(false);
   const handleSave = async () => {
+    if (savingRef.current) return;
     // Fotos frente/perfil/espalda obligatorias
     if (!(photos.front || photoFiles.front) || !(photos.side || photoFiles.side) || !(photos.back || photoFiles.back)) {
       setSaveError("Faltan fotos: sube frente, perfil y espalda para guardar el reporte.");
@@ -7279,6 +6851,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
     if (form.sleepHours !== "" && (!isFinite(parseNum(form.sleepHours)) || parseNum(form.sleepHours) < 0 || parseNum(form.sleepHours) > 24)) { setSaveError("Las horas dormidas deben estar entre 0 y 24"); return; }
     if (form.date && !isValidDateStr(form.date)) { setSaveError("La fecha no es válida"); return; }
     if (form.date && form.date > localToday()) { setSaveError("La fecha no puede ser futura"); return; }
+    savingRef.current = true;
     setSaving(true);
     setSaveError("");
     setUploadProgress("");
@@ -7308,6 +6881,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       symptomDuration: form.symptomDuration || "",
     };
     const checkin = { ...form, report, weekNum, savedAt: new Date().toISOString() };
+    let savedCheckin = null;
     try {
       // Compress and upload photos
       const hasPhotos = photoFiles.front || photoFiles.side || photoFiles.back;
@@ -7333,6 +6907,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
       if (failed.length > 0 || !photoFrontUrl || !photoSideUrl || !photoBackUrl) {
         const names = failed.map(f => f === "frente" ? "Frente" : f === "perfil" ? "Perfil" : "Espalda").join(", ");
         setSaveError(`No se pudieron subir las fotos${names ? `: ${names}` : ""}. El reporte NO se ha guardado. Revisa tu conexión y vuelve a intentarlo.`);
+        savingRef.current = false;
         setSaving(false);
         setUploadProgress("");
         return;
@@ -7352,7 +6927,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         sleep_quality: form.dailyRecovery || form.sleep || null,
         training_feel: form.performanceChange || form.trainingFeel || null,
         discomfort: form.discomfort || null,
-        external_factors: { v: 2, factors: form.externalFactors || [], report },
+        external_factors: { v: 2, factors: asArray(form.externalFactors), report },
         photo_url: photoFrontUrl,
         photo_url_side: photoSideUrl,
         photo_url_back: photoBackUrl,
@@ -7360,65 +6935,43 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         saved_at: new Date().toISOString(),
       };
 
-      let result = null;
-      try {
-        const upsertRes = await fetchWithTimeout(`${SB_URL}/rest/v1/checkins?on_conflict=client_id,week_number`, {
-          method: "POST",
-          headers: { ...SB_H, "Prefer": "resolution=merge-duplicates,return=representation" },
-          body: JSON.stringify(sbData),
-        }, 30000);
-        const upsertBody = await upsertRes.text();
-        if (upsertRes.ok) {
-          result = JSON.parse(upsertBody);
-        } else {
-          setSaveError("No se pudo guardar el reporte. Inténtalo de nuevo.");
-          logError("checkin.sb_error", `Error ${upsertRes.status}: ${upsertBody}`, "Check-in upsert", "");
-          setSaving(false);
-          return;
-        }
-      } catch (fetchErr) {
-        if (fetchErr.name === "AbortError" || fetchErr.message?.includes("abort")) {
-          setSaveError("La conexión es lenta. Prueba con menos fotos o con mejor señal.");
-          logError("checkin.timeout", fetchErr.message || "aborted", "Check-in fetch aborted", fetchErr.stack || "");
-        } else {
-          setSaveError(`Error al guardar: ${fetchErr.message}`);
-          logError("checkin.fetch_error", fetchErr.message || String(fetchErr), "Check-in fetch error", fetchErr.stack || "");
-        }
-        setSaving(false);
-        return;
-      }
-
+      const result = await sb.upsert("checkins", sbData, "client_id,week_number");
       if (!result) {
-        setSaveError("No se pudo guardar en la base de datos. Inténtalo de nuevo.");
-        logError("checkin.no_result", "Upsert returned no result", "Check-in save", "");
+        setSaveError("No se pudo guardar el reporte. Inténtalo de nuevo.");
+        logError("checkin.sb_error", sb.lastError?.message || "upsert sin resultado", "Check-in upsert", "");
+        savingRef.current = false;
         setSaving(false);
+        setUploadProgress("");
         return;
       }
 
-      // Sync weight
+      // Sync weight: primero servidor, luego local (si falla no se muestra)
       if (form.weight && isFinite(parseNum(form.weight))) {
         const w = parseNum(form.weight);
         const weightDate = isValidDateStr(form.date) ? form.date : localToday();
-        setDb(p => ({
+        const wRes = await saveWeightEntry(client.id, weightDate, w);
+        if (!wRes) alert("Reporte guardado, pero el peso no se pudo guardar en tu historial de peso.");
+        else setDb(p => ({
           ...p,
           weightHistory: {
             ...p.weightHistory,
             [client.id]: [...(p.weightHistory[client.id] || []).filter(e => e.date !== weightDate), { date: weightDate, weight: w }]
-              .sort((a, b) => a.date.localeCompare(b.date)),
+              .sort((x, y) => x.date.localeCompare(y.date)),
           }
         }));
-        const wRes = await saveWeightEntry(client.id, weightDate, w);
-        if (!wRes) alert("Reporte guardado, pero el peso no se pudo guardar en tu historial de peso.");
       }
 
-      onSaved({ ...checkin, photo: photoFrontUrl, photoFront: photoFrontUrl, photoSide: photoSideUrl, photoBack: photoBackUrl });
+      savedCheckin = { ...checkin, photo: photoFrontUrl, photoFront: photoFrontUrl, photoSide: photoSideUrl, photoBack: photoBackUrl };
     } catch (err) {
       console.error("Error saving check-in:", err);
       setSaveError(`Error al guardar: ${err?.message || "inténtalo de nuevo"}`);
       logError("checkin.exception", err?.message || String(err), "Check-in handleSave outer catch", err?.stack || "");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+      setUploadProgress("");
     }
-    setSaving(false);
-    setUploadProgress("");
+    if (savedCheckin) onSaved(savedCheckin);
   };
 
   return (
@@ -7702,6 +7255,8 @@ const CTracking = ({ client, db, setDb }) => {
 
   const thisWeekDone = !!checkins[thisWeekKey];
   const lastWeekDone = !!checkins[lastWeekKey];
+  // Sin primer check-in: nada de pendiente/atrasado de semanas anteriores
+  const hasFirstCheckin = hasAnyCheckin(checkins);
 
   // Check window state for the current week
   const thisWeekWin = getCheckinWindow(thisWeekKey);
@@ -7711,7 +7266,7 @@ const CTracking = ({ client, db, setDb }) => {
   const allKeys = [...new Set([
     ...Object.keys(checkins),
     thisWeekKey,
-    lastWeekKey,
+    ...(hasFirstCheckin ? [lastWeekKey] : []),
   ])].sort((a, b) => a.localeCompare(b));
 
   // Assign sequential week numbers based on order of first submission
@@ -7724,7 +7279,7 @@ const CTracking = ({ client, db, setDb }) => {
   return (
     <div>
       {/* Window-closed banner — show when nothing to fill */}
-      {!selectedWeek && !editingWeek && !thisWeekDone && !thisWeekWin.open && (lastWeekDone || !lastWeekWin.open) && (
+      {!selectedWeek && !editingWeek && !thisWeekDone && !thisWeekWin.open && (!hasFirstCheckin || lastWeekDone || !lastWeekWin.open) && (
         <Card style={{ marginBottom: 16, background: "rgba(240,160,48,0.08)", border: "1.5px solid rgba(240,160,48,0.25)" }}>
           <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
             <div style={{ fontSize: 24, flexShrink: 0 }}>⏳</div>
@@ -7734,7 +7289,7 @@ const CTracking = ({ client, db, setDb }) => {
               </div>
               <div style={{ fontSize: 12, color: t.textSub, lineHeight: 1.5 }}>
                 {thisWeekWin.status === "before"
-                  ? `Podrás rellenar el check-in de esta semana a partir del ${fmtCheckinDate(thisWeekWin.openDate)} (sábado).${!lastWeekDone ? " El de la semana pasada ya cerró." : ""}`
+                  ? `Podrás rellenar ${hasFirstCheckin ? "el check-in de esta semana" : "tu primer check-in"} a partir del ${fmtCheckinDate(thisWeekWin.openDate)} (sábado).${hasFirstCheckin && !lastWeekDone ? " El de la semana pasada ya cerró." : ""}`
                   : `La ventana del check-in cerró el ${fmtCheckinDate(thisWeekWin.closeDate)}.`}
               </div>
             </div>
@@ -7743,10 +7298,10 @@ const CTracking = ({ client, db, setDb }) => {
       )}
 
       {/* Week selector — show when no week selected and current week not done AND window open */}
-      {!selectedWeek && ((!thisWeekDone && thisWeekWin.open) || (!lastWeekDone && lastWeekWin.open)) && (
+      {!selectedWeek && ((!thisWeekDone && thisWeekWin.open) || (hasFirstCheckin && !lastWeekDone && lastWeekWin.open)) && (
         <Card accent style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>¿De qué semana es este check-in?</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>Elige la semana que quieres registrar.</div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>{hasFirstCheckin ? "¿De qué semana es este check-in?" : "Tu primer check-in"}</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>{hasFirstCheckin ? "Elige la semana que quieres registrar." : "Rellena tu primer reporte semanal."}</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {!thisWeekDone && thisWeekWin.open && (
               <button onClick={() => setSelectedWeek(thisWeekKey)}
@@ -7758,7 +7313,7 @@ const CTracking = ({ client, db, setDb }) => {
                 </div>
               </button>
             )}
-            {!lastWeekDone && lastWeekWin.open && (
+            {hasFirstCheckin && !lastWeekDone && lastWeekWin.open && (
               <button onClick={() => setSelectedWeek(lastWeekKey)}
                 style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20 }}>📆</span>
@@ -8016,12 +7571,11 @@ const LoadingScreen = ({ retry, error }) => (
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function App() {
-  const [db, setDb] = useState(INITIAL_DB);
+  const [db, setDb] = useState(() => structuredClone(INITIAL_DB));
   const [currentUser, setCurrentUser] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [appReady, setAppReady] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [customFoods, setCustomFoods] = useState([]);
   const [customExercises, setCustomExercises] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [admins, setAdmins] = useState([]);
@@ -8056,13 +7610,6 @@ export default function App() {
       : (prev.includes(label) ? prev : [...prev, label]));
   }, []);
 
-  const loadCustomFoods = useCallback(async () => {
-    const rows = await sb.selectAll("custom_foods", "?order=name,id");
-    if (Array.isArray(rows)) { setCustomFoods(rows); noteSecondary("alimentos", true); return true; }
-    noteSecondary("alimentos", false);
-    return false;
-  }, [noteSecondary]);
-
   const loadCustomExercises = useCallback(async () => {
     const rows = await sb.selectAll("custom_exercises", "?order=name,id");
     if (Array.isArray(rows)) { setCustomExercises(rows); noteSecondary("ejercicios", true); return true; }
@@ -8077,7 +7624,9 @@ export default function App() {
     return false;
   }, [noteSecondary]);
 
+  const loadSeqRef = useRef(0);
   const loadFromSupabase = useCallback(async (asUser = null) => {
+    const seq = ++loadSeqRef.current;
     setSyncing(true);
     setLoadError(false);
     try {
@@ -8089,25 +7638,27 @@ export default function App() {
         sb.selectAll("checkins", "?select=*&order=week_number.desc,id"),
         sb.selectAll("client_subscriptions", "?select=*&order=client_id"),
       ]);
+      if (seq !== loadSeqRef.current) return true; // carga obsoleta: otra más nueva manda
       if (![clients, weights, notes, clientData, checkins, subscriptions].every(Array.isArray)) throw new Error(sbErr("No se pudo cargar la base de datos completa"));
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
       setSubscriptions(subscriptions);
       // Secundarias en paralelo: si fallan, banner, pero no bloquean la entrada
-      await Promise.all([loadCustomFoods(), loadCustomExercises(), loadAdmins()]);
+      await Promise.all([loadCustomExercises(), loadAdmins()]);
       // Avisos de renovacion (solo admins): tampoco bloquean la entrada
       const who = asUser || currentUser;
       if (who && (who.role === "admin" || who.role === "superadmin")) {
         try { await checkRenewalNotifications(subscriptions || [], clients || []); } catch {}
       }
-      setSyncing(false);
       return true;
     } catch (e) {
+      if (seq !== loadSeqRef.current) return true;
       console.error("Supabase load error:", e);
       setLoadError(true);
-      setSyncing(false);
       return false;
+    } finally {
+      if (seq === loadSeqRef.current) setSyncing(false);
     }
-  }, [loadCustomFoods, loadCustomExercises, loadAdmins, currentUser]);
+  }, [loadCustomExercises, loadAdmins, currentUser]);
 
   // Initial load on mount
   useEffect(() => {
@@ -8116,7 +7667,7 @@ export default function App() {
       const raw = localStorage.getItem("gf_currentUser");
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && "password" in parsed) persistCurrentUser(parsed);
+        if (parsed && typeof parsed === "object" && "password" in parsed) persistCurrentUser(parsed);
       }
     } catch {}
     const init = async () => {
@@ -8199,12 +7750,15 @@ export default function App() {
     setCurrentUser(null);
   }, []);
 
+  const ctxValue = useMemo(() => ({ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }),
+    [currentUser, db, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customExercises, loadCustomExercises, subscriptions, admins, loadAdmins]);
+
   // Show loading screen until app is ready
   if (!appReady) return <LoadingScreen error={loadError} retry={async () => { const ok = await loadFromSupabase(); if (ok) setAppReady(true); }}/>;
 
   return (
     <ErrorBoundary>
-      <Ctx.Provider value={{ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customFoods, loadCustomFoods, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }}>
+      <Ctx.Provider value={ctxValue}>
         <GlobalStyles/>
         <Watermark/>
         {(loadError || secondaryErrors.length > 0) && (
