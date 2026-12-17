@@ -54,6 +54,10 @@ const fmtEUR = v => isFinite(parseNum(v))
   ? new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" }).format(parseNum(v))
   : "—";
 const cleanEmailOf = v => String(v || "").trim().toLowerCase();
+// La contraseña se normaliza igual al crearla, cambiarla y al entrar:
+// sin espacios al principio/final (un pegado con espacio final en iPhone
+// dejaba fuera a la clienta aunque la contraseña "era la misma").
+const cleanPasswordOf = v => String(v || "").trim();
 const ilikePattern = v => String(v || "").replace(/[%_\\]/g, "\\$&");
 const newId = prefix => `${prefix}${(globalThis.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)}`;
 const genPassword = (len = 12) => {
@@ -864,7 +868,7 @@ const Av = ({ initials, size = 44 }) => (
 );
 
 // ─── INPUT ─────────────────────────────────────────────────────────────────────
-const Field = ({ label, value, onChange = () => {}, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown, autoComplete, max }) => {
+const Field = ({ label, value, onChange = () => {}, type = "text", placeholder = "", multiline, rows = 3, suffix, onKeyDown, autoComplete, max, autoCapitalize }) => {
   const fieldId = useId();
   const [focus, setFocus] = useState(false);
   const [show, setShow] = useState(false);
@@ -877,7 +881,11 @@ const Field = ({ label, value, onChange = () => {}, type = "text", placeholder =
       <div style={{ position: "relative" }}>
         {multiline
           ? <textarea id={fieldId} value={value ?? ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows} style={base} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
-          : <input id={fieldId} type={inputType} value={value ?? ""} max={max} autoComplete={autoComplete} inputMode={type === "number" ? "decimal" : type === "tel" ? "tel" : type === "email" ? "email" : undefined} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown} placeholder={placeholder} style={{ ...base, paddingRight: (isPass || suffix) ? 44 : 16 }} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
+          : <input id={fieldId} type={inputType} value={value ?? ""} max={max} autoComplete={autoComplete}
+              autoCapitalize={autoCapitalize ?? (isPass || type === "email" || autoComplete === "username" ? "none" : undefined)}
+              autoCorrect={isPass || type === "email" || autoComplete === "username" ? "off" : undefined}
+              spellCheck={isPass || type === "email" || autoComplete === "username" ? false : undefined}
+              inputMode={type === "number" ? "decimal" : type === "tel" ? "tel" : type === "email" ? "email" : undefined} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown} placeholder={placeholder} style={{ ...base, paddingRight: (isPass || suffix) ? 44 : 16 }} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
         }
         {isPass && (
           <button type="button" aria-label={show ? "Ocultar contraseña" : "Mostrar contraseña"} onClick={() => setShow(s => !s)} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 44, background: "none", border: "none", cursor: "pointer", color: t.textSub, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -927,6 +935,67 @@ const Btn = ({ children, onClick, variant = "primary", size = "md", disabled, fu
     >
       {children}
     </button>
+  );
+};
+
+// ─── Email de acceso: casilla + acciones (compartido) ────────────────────────
+// Se usa en todos los sitios donde el admin crea una cuenta o cambia/resetea
+// una contraseña. Nunca finge envío automático: si no hay proveedor, el
+// estado lo dice y queda «Abrir en mi correo» (mailto prerrellenado).
+const AccessEmailCheckbox = ({ checked, onChange, label }) => (
+  <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 12, marginBottom: 12, cursor: "pointer" }}>
+    <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)}
+      style={{ width: 18, height: 18, marginTop: 1, accentColor: "#e58cc4", flexShrink: 0 }}/>
+    <span style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+      ✉️ {label}
+      <span style={{ display: "block", fontSize: 11, color: t.textDim, marginTop: 2 }}>
+        Si el servicio de email aún no está configurado, te avisará y podrás enviárselo desde tu correo.
+      </span>
+    </span>
+  </label>
+);
+
+const AccessEmailActions = ({ name, email, password, status: externalStatus, onSend, initialResult = null }) => {
+  const [internalStatus, setInternalStatus] = useState(
+    initialResult ? (initialResult.ok ? "sent" : initialResult.notConfigured ? "notConfigured" : "error") : null);
+  const status = externalStatus !== undefined ? externalStatus : internalStatus;
+  const cleanEmail = cleanEmailOf(email);
+  const hasValidEmail = !!cleanEmail && !validateEmail(cleanEmail, { required: true });
+  if (!password) return null;
+  if (!hasValidEmail) return (
+    <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>
+      ⚠️ No hay un email válido guardado, así que no se puede enviar el acceso por email. Añade su email, guarda, y podrás enviarlo desde aquí sin cambiar la contraseña otra vez. Mientras tanto, copia la contraseña.
+    </div>
+  );
+  const send = async () => {
+    if (status === "sending" || status === "sent") return;
+    if (onSend) return onSend();
+    setInternalStatus("sending");
+    const res = await requestAccessEmail({ name, email: cleanEmail, password });
+    setInternalStatus(res.ok ? "sent" : res.notConfigured ? "notConfigured" : "error");
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+        <button type="button" onClick={send} disabled={status === "sending" || status === "sent"}
+          style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "8px 12px", cursor: status === "sending" || status === "sent" ? "default" : "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: status === "sending" ? 0.6 : 1 }}>
+          {status === "sending" ? "Enviando…" : status === "sent" ? "✓ Email enviado" : "✉️ Enviar acceso por email"}
+        </button>
+        <a href={accessMailtoHref({ name, email: cleanEmail, password })}
+          style={{ display: "inline-flex", alignItems: "center", background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", color: t.textSub, fontSize: 12, fontWeight: 700, textDecoration: "none", fontFamily: "inherit" }}>
+          Abrir en mi correo
+        </a>
+      </div>
+      {status === "sent" && (
+        <div style={{ fontSize: 11, color: t.accent, marginTop: 8, lineHeight: 1.5 }}>✉️ Email de acceso enviado a {cleanEmail} con su usuario y contraseña.</div>
+      )}
+      {status === "notConfigured" && (
+        <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ El email automático aún no está configurado, así que no se ha enviado. Usa «Abrir en mi correo» o copia la contraseña.</div>
+      )}
+      {(status === "error" || status === "noEmail") && (
+        <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ No se pudo enviar el email. Usa «Abrir en mi correo» o copia la contraseña.</div>
+      )}
+    </div>
   );
 };
 
@@ -1325,7 +1394,7 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
     if (!current) { setErr("Introduce tu contraseña actual"); return; }
     if (!newPass) { setErr("Introduce la nueva contraseña"); return; }
     if (!newPass2) { setErr("Repite la nueva contraseña"); return; }
-    if (newPass !== newPass2) { setErr("Las contraseñas no coinciden"); return; }
+    if (cleanPasswordOf(newPass) !== cleanPasswordOf(newPass2)) { setErr("Las contraseñas no coinciden"); return; }
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
 
     setSaving(true);
@@ -1333,17 +1402,17 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
     // admin la reseteó) y patch condicional a que siga siendo esa contraseña.
     const rows = await sb.select("clients", `?id=eq.${encodeURIComponent(client.id)}&select=password`);
     if (!Array.isArray(rows) || !rows.length) { setSaving(false); setErr(sbErr("No se pudo comprobar tu contraseña actual")); return; }
-    if (rows[0].password !== current) { setSaving(false); setErr("La contraseña actual no es correcta"); return; }
+    if (cleanPasswordOf(rows[0].password) !== cleanPasswordOf(current)) { setSaving(false); setErr("La contraseña actual no es correcta"); return; }
     const res = await sb.patch("clients",
       `id=eq.${encodeURIComponent(client.id)}`,
-      { password: newPass, password_changed: true });
+      { password: cleanPasswordOf(newPass), password_changed: true });
     setSaving(false);
     if (!res) { setErr(sbErr("No se pudo guardar la contraseña")); return; }
     updateRemembered(client.email);
     setDb(p => ({
       ...p,
-      clients: p.clients.map(c => c.id === client.id ? { ...c, password: newPass, passwordChanged: true } : c),
-      users: p.users.map(u => u.clientId === client.id ? { ...u, password: newPass } : u),
+      clients: p.clients.map(c => c.id === client.id ? { ...c, password: cleanPasswordOf(newPass), passwordChanged: true } : c),
+      users: p.users.map(u => u.clientId === client.id ? { ...u, password: cleanPasswordOf(newPass) } : u),
     }));
     setSaved(true);
     setTimeout(() => { setSaved(false); onDone(); }, 1500);
@@ -2159,8 +2228,8 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
       // Validar la actual contra el servidor y parchear solo si sigue siendo esa
       const rows = await sb.select("admins", `?id=eq.${encodeURIComponent(currentUser.id)}&select=password`);
       if (!Array.isArray(rows) || !rows.length) { setErr(sbErr("No se pudo comprobar tu contraseña actual")); return; }
-      if (rows[0].password !== currentPassword) { setErr("La contraseña actual no es correcta"); return; }
-      patch.password = password;
+      if (cleanPasswordOf(rows[0].password) !== cleanPasswordOf(currentPassword)) { setErr("La contraseña actual no es correcta"); return; }
+      patch.password = cleanPasswordOf(password);
       patch.password_changed = true;
     }
     const res = await sb.patch("admins", query, patch);
@@ -2194,7 +2263,7 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
       <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>MI CUENTA</div>
       <Card style={{ marginBottom: 18 }}>
         <Field label="NOMBRE" value={name} onChange={setName}/>
-        <Field label="USUARIO (login)" value={email} onChange={setEmail}/>
+        <Field label="USUARIO (login)" value={email} onChange={setEmail} autoComplete="off" autoCapitalize="none"/>
         <Field label="CONTRASEÑA ACTUAL (solo si la cambias)" value={currentPassword} onChange={setCurrentPassword} type="password" placeholder="Tu contraseña actual"/>
         <Field label="NUEVA CONTRASEÑA" value={password} onChange={setPassword} type="password" placeholder="Dejar vacío para no cambiar"/>
         {err && <div style={{ color: t.danger, fontSize: 13, marginBottom: 12 }}>{err}</div>}
@@ -3676,6 +3745,10 @@ const AdminManagement = ({ onBack }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [creating, setCreating] = useState(false);
+  const [sendEmail, setSendEmail] = useState(false);
+  // Tras crear/resetear: panel con usuario+contraseña y opción de email
+  const [accessInfo, setAccessInfo] = useState(null);
+  const [copiedAccess, setCopiedAccess] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -3690,8 +3763,11 @@ const AdminManagement = ({ onBack }) => {
   useEffect(() => { load(); }, []);
 
   const create = async () => {
-    if (!name.trim() || !email.trim() || !password) return alert("Todos los campos son obligatorios");
-    if (password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
+    const cleanPassword = cleanPasswordOf(password);
+    if (!name.trim() || !email.trim() || !cleanPassword) return alert("Todos los campos son obligatorios");
+    if (cleanPassword.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
+    if (/\s/.test(email.trim())) return alert("El usuario no puede llevar espacios");
+    if (sendEmail && validateEmail(email, { required: true })) return alert("Para enviar el email de acceso, el usuario debe ser un email válido");
     const cleanEmail = cleanEmailOf(email);
     if (admins.some(a => cleanEmailOf(a.email) === cleanEmail))
       return alert("Ese correo ya tiene un usuario");
@@ -3700,11 +3776,17 @@ const AdminManagement = ({ onBack }) => {
     if (taken === null) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
     if (taken) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const id = newId("admin-");
-    const newAdmin = { id, name: name.trim(), email: cleanEmail, password, role: "admin", created_by: currentUser.id };
+    const newAdmin = { id, name: name.trim(), email: cleanEmail, password: cleanPassword, role: "admin", created_by: currentUser.id };
     const res = await sb.insert("admins", newAdmin);
     setCreating(false);
     if (!res) return alert(sbErr("No se pudo crear el usuario"));
-    setAdmins(p => [...p, { id, name: newAdmin.name, email: cleanEmail, role: "admin", password_changed: false }]);
+    const savedEmail = cleanEmailOf(res[0]?.email) || cleanEmail;
+    const savedPassword = cleanPasswordOf(res[0]?.password) || cleanPassword;
+    setAdmins(p => [...p, { id, name: newAdmin.name, email: savedEmail, role: "admin", password_changed: false }]);
+    let emailResult = null;
+    if (sendEmail) emailResult = await requestAccessEmail({ name: newAdmin.name, email: savedEmail, password: savedPassword });
+    setAccessInfo({ name: newAdmin.name, email: savedEmail, password: savedPassword, emailResult, title: "✅ Admin creado" });
+    setCopiedAccess(false);
     setName(""); setEmail(""); setPassword("");
     loadAdmins(); // contexto admins al día tras crear
   };
@@ -3733,7 +3815,7 @@ const AdminManagement = ({ onBack }) => {
         <div style={{ marginBottom: 16 }}>
           <div style={{ color: t.textSub, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", marginBottom: 7 }}>CONTRASEÑA</div>
           <div style={{ display: "flex", gap: 8 }}>
-            <input aria-label="Contraseña del nuevo administrador" value={password} onChange={e => setPassword(e.target.value)}
+            <input aria-label="Contraseña del nuevo administrador" value={password} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => setPassword(e.target.value)}
               style={{ flex: 1, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "13px 16px", color: t.text, fontSize: 15, fontFamily: "inherit", outline: "none" }}/>
             <button onClick={() => setPassword(genPassword())}
               style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "0 14px", cursor: "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit" }}>
@@ -3741,8 +3823,30 @@ const AdminManagement = ({ onBack }) => {
             </button>
           </div>
         </div>
+        <AccessEmailCheckbox checked={sendEmail} onChange={setSendEmail}
+          label="Enviarle un email con su usuario y contraseña al crear el admin"/>
         <Btn onClick={create} disabled={creating}><Icon n="plus" s={14}/> Crear admin</Btn>
       </Card>
+
+      {accessInfo && (
+        <Card style={{ marginBottom: 16, background: t.accentAlpha, border: "1.5px solid rgba(229,140,196,0.3)" }}>
+          <div style={{ fontSize: 14, fontWeight: 800, color: t.text, marginBottom: 8 }}>{accessInfo.title} — {accessInfo.name}</div>
+          <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.6 }}>
+            Usuario: <strong style={{ color: t.text }}>{accessInfo.email}</strong><br/>
+            Contraseña: <strong style={{ color: t.text, fontFamily: "monospace", letterSpacing: "0.06em" }}>{accessInfo.password}</strong>
+          </div>
+          <AccessEmailActions key={`${accessInfo.email}-${accessInfo.password}`}
+            name={accessInfo.name} email={accessInfo.email} password={accessInfo.password}
+            initialResult={accessInfo.emailResult}/>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <Btn variant="ghost" size="sm" onClick={async () => {
+              if (await copyText(accessInfo.password)) { setCopiedAccess(true); setTimeout(() => setCopiedAccess(false), 2000); }
+              else alert("No se pudo copiar. Apunta la contraseña manualmente.");
+            }}>{copiedAccess ? "✓ Copiada" : "📋 Copiar contraseña"}</Btn>
+            <Btn variant="ghost" size="sm" onClick={() => setAccessInfo(null)}>Ocultar</Btn>
+          </div>
+        </Card>
+      )}
 
       {/* Admins list */}
       <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 10 }}>
@@ -3771,8 +3875,8 @@ const AdminManagement = ({ onBack }) => {
                   const res = await sb.patch("admins", `id=eq.${encodeURIComponent(a.id)}`, { password: pwd, password_changed: false });
                   if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
                   setAdmins(p => p.map(x => x.id === a.id ? { ...x, password_changed: false } : x));
-                  const copied = await copyText(pwd);
-                  alert(`Nueva contraseña: ${pwd}${copied ? "\n(Ya copiada al portapapeles)" : "\n(No se pudo copiar: apúntala ahora)"}`);
+                  setCopiedAccess(false);
+                  setAccessInfo({ name: a.name, email: cleanEmailOf(res[0]?.email) || cleanEmailOf(a.email), password: cleanPasswordOf(res[0]?.password) || pwd, emailResult: null, title: "✅ Contraseña reseteada" });
                 }}
                   style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.3)`, borderRadius: 8, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.accent, fontSize: 14 }}>
                   🔄
@@ -4001,14 +4105,14 @@ const AdminOnboarding = ({ onDone }) => {
   const save = async () => {
     if (!newPass) { setErr("Introduce una contraseña"); return; }
     if (!newPass2) { setErr("Repite la contraseña"); return; }
-    if (newPass !== newPass2) { setErr("Las contraseñas no coinciden"); return; }
+    if (cleanPasswordOf(newPass) !== cleanPasswordOf(newPass2)) { setErr("Las contraseñas no coinciden"); return; }
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
     setSaving(true);
     // Patch SOLO de la contraseña y condicional a que siga sin cambiar
     // (si otro admin la reseteó/cambió mientras tanto, no pisarla).
     const res = await sb.patch("admins",
       `id=eq.${encodeURIComponent(currentUser.id)}&password_changed=eq.false`,
-      { password: newPass, password_changed: true });
+      { password: cleanPasswordOf(newPass), password_changed: true });
     if (!res) { setSaving(false); setErr(sbErr("No se pudo guardar la contraseña. Si ya se cambió en otro sitio, cierra sesión y vuelve a entrar.")); return; }
     const updated = { ...currentUser, passwordChanged: true };
     delete updated.password;
@@ -4033,8 +4137,8 @@ const AdminOnboarding = ({ onDone }) => {
         </div>
         <Card accent style={{ padding: "28px 24px" }}>
           <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 16 }}>ELIGE TU CONTRASEÑA</div>
-          <Field label="NUEVA CONTRASEÑA" value={newPass} onChange={setNewPass} type="password" placeholder="Mínimo 6 caracteres"/>
-          <Field label="REPETIR CONTRASEÑA" value={newPass2} onChange={setNewPass2} type="password" placeholder="Repite la contraseña"/>
+          <Field label="NUEVA CONTRASEÑA" value={newPass} onChange={setNewPass} type="password" autoComplete="new-password" placeholder="Mínimo 6 caracteres"/>
+          <Field label="REPETIR CONTRASEÑA" value={newPass2} onChange={setNewPass2} type="password" autoComplete="new-password" placeholder="Repite la contraseña"/>
           {err && <div style={{ color: t.danger, fontSize: 13, marginBottom: 12 }}>{err}</div>}
           <Btn onClick={save} disabled={saving} full>
             {saving ? "Guardando..." : "Continuar →"}
@@ -4656,6 +4760,8 @@ const AEditProfile = ({ client, db, setDb }) => {
   const [newPassword, setNewPassword] = useState("");
   const [copied, setCopied] = useState(false);
   const [emailStatus, setEmailStatus] = useState(null); // null | "sending" | "sent" | "notConfigured" | "error"
+  const [sendEmailOnReset, setSendEmailOnReset] = useState(true);
+  const [resetting, setResetting] = useState(false);
   // Foto inicial del formulario: solo se parchean los campos editados aquí.
   // Rol/status/asignación/servicio NO se tocan desde este guardado (tienen
   // sus propios controles), así una copia vieja no los revierte.
@@ -4713,18 +4819,34 @@ const AEditProfile = ({ client, db, setDb }) => {
   };
 
   const resetPassword = async () => {
+    if (resetting) return;
     if (!confirm(`¿Resetear la contraseña de ${client.name}? La actual dejará de funcionar.`)) return;
+    setResetting(true);
     const pwd = genPassword();
     const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { password: pwd, password_changed: false });
-    if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
-    setNewPassword(pwd);
+    if (!res) { setResetting(false); return alert(sbErr("No se pudo cambiar la contraseña")); }
+    const savedPwd = cleanPasswordOf(res[0]?.password) || pwd;
+    setNewPassword(savedPwd);
     setResetDone(true);
     setCopied(false);
     setEmailStatus(null);
     setDb(p => ({ ...p,
-      clients: p.clients.map(c => c.id === client.id ? { ...c, password: pwd, passwordChanged: false } : c),
-      users: p.users.map(u => u.clientId === client.id ? { ...u, password: pwd } : u),
+      clients: p.clients.map(c => c.id === client.id ? { ...c, password: savedPwd, passwordChanged: false } : c),
+      users: p.users.map(u => u.clientId === client.id ? { ...u, password: savedPwd } : u),
     }));
+    // Opción marcada: intentar enviarle usuario + nueva contraseña por email.
+    // Sin proveedor configurado, el estado lo dice y queda el mailto manual.
+    if (sendEmailOnReset) {
+      const cleanEmail = cleanEmailOf(client.email);
+      if (!cleanEmail || validateEmail(cleanEmail, { required: true })) {
+        setEmailStatus("noEmail");
+      } else {
+        setEmailStatus("sending");
+        const emailRes = await requestAccessEmail({ name: client.name, email: cleanEmail, password: pwd });
+        setEmailStatus(emailRes.ok ? "sent" : emailRes.notConfigured ? "notConfigured" : "error");
+      }
+    }
+    setResetting(false);
   };
 
   const copyPassword = async () => {
@@ -4734,7 +4856,7 @@ const AEditProfile = ({ client, db, setDb }) => {
 
   const sendAccessEmail = async () => {
     if (!newPassword || emailStatus === "sending") return;
-    if (!client.email || validateEmail(client.email)) return alert("Esta clienta no tiene un email válido guardado");
+    if (!client.email || validateEmail(client.email, { required: true })) return alert("Esta clienta no tiene un email válido guardado");
     setEmailStatus("sending");
     const res = await requestAccessEmail({ name: client.name, email: cleanEmailOf(client.email), password: newPassword });
     setEmailStatus(res.ok ? "sent" : res.notConfigured ? "notConfigured" : "error");
@@ -4785,27 +4907,13 @@ const AEditProfile = ({ client, db, setDb }) => {
               </button>
             </div>
             <div style={{ fontSize: 11, color: t.textSub, marginTop: 6 }}>Envía esta contraseña a la clienta para que pueda acceder.</div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-              <button onClick={sendAccessEmail} disabled={emailStatus === "sending" || emailStatus === "sent"}
-                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 10, padding: "8px 12px", cursor: emailStatus === "sending" || emailStatus === "sent" ? "default" : "pointer", color: t.accent, fontSize: 12, fontWeight: 700, fontFamily: "inherit", opacity: emailStatus === "sending" ? 0.6 : 1 }}>
-                {emailStatus === "sending" ? "Enviando…" : emailStatus === "sent" ? "✓ Email enviado" : "✉️ Enviar acceso por email"}
-              </button>
-              {client.email && (
-                <a href={accessMailtoHref({ name: client.name, email: cleanEmailOf(client.email), password: newPassword })}
-                  style={{ display: "inline-flex", alignItems: "center", background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", color: t.textSub, fontSize: 12, fontWeight: 700, textDecoration: "none", fontFamily: "inherit" }}>
-                  Abrir en mi correo
-                </a>
-              )}
-            </div>
-            {emailStatus === "notConfigured" && (
-              <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ El email automático aún no está configurado, así que no se ha enviado. Usa «Abrir en mi correo» o copia la contraseña.</div>
-            )}
-            {emailStatus === "error" && (
-              <div style={{ fontSize: 11, color: t.textSub, marginTop: 8, lineHeight: 1.5 }}>⚠️ No se pudo enviar el email. Usa «Abrir en mi correo» o copia la contraseña.</div>
-            )}
+            <AccessEmailActions name={client.name} email={client.email} password={newPassword}
+              status={emailStatus} onSend={sendAccessEmail}/>
           </div>
         )}
-        <Btn onClick={resetPassword} variant="ghost" size="sm">🔄 Resetear contraseña</Btn>
+        <AccessEmailCheckbox checked={sendEmailOnReset} onChange={setSendEmailOnReset}
+          label="Enviarle un email con su usuario y la nueva contraseña al cambiarla"/>
+        <Btn onClick={resetPassword} disabled={resetting} variant="ghost" size="sm">{resetting ? "Cambiando…" : "🔄 Resetear contraseña"}</Btn>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 12px" }}>
@@ -5824,8 +5932,10 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
 
   const create = async () => {
     if (creating) return;
-    if(!f.name.trim()||!f.email.trim()||!f.password) return alert("Nombre, usuario y contraseña son obligatorios");
-    if (f.password.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
+    const cleanPassword = cleanPasswordOf(f.password);
+    if(!f.name.trim()||!f.email.trim()||!cleanPassword) return alert("Nombre, usuario y contraseña son obligatorios");
+    if (cleanPassword.length < 6) return alert("La contraseña debe tener al menos 6 caracteres");
+    if (/\s/.test(f.email.trim())) return alert("El usuario no puede llevar espacios");
     if (sendEmail && validateEmail(f.email, { required: true })) return alert("Para enviar el email de acceso, el usuario debe ser un email válido");
     // Check for duplicate username
     const cleanEmail = cleanEmailOf(f.email);
@@ -5842,16 +5952,20 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     const res = await sb.insert("clients", {
       id, user_id: uid, name: f.name.trim(), email: cleanEmail,
       phone: prefilled?.phone || null,
-      password: f.password, password_changed: false,
+      password: cleanPassword, password_changed: false,
       status: "active", start_date: startDate, avatar,
       service_type: f.service_type || "full",
     });
     setCreating(false);
     if (!res) return alert(sbErr("No se pudo crear a la clienta"));
+    // Lo que se muestra/envía es lo que devolvió la base de datos al guardar,
+    // nunca una copia anterior del formulario.
+    const savedEmail = cleanEmailOf(res[0]?.email) || cleanEmail;
+    const savedPassword = cleanPasswordOf(res[0]?.password) || cleanPassword;
     setDb(p=>({
       ...p,
-      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name.trim(),email:cleanEmail,password:f.password,phone:prefilled?.phone||"",age:0,height:0,goal:"",personalNotes:"",injuries:"",service_type:f.service_type}],
-      users:[...p.users,{id:uid,email:cleanEmail,password:f.password,role:"client",name:f.name.trim(),clientId:id}],
+      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name.trim(),email:savedEmail,password:savedPassword,phone:prefilled?.phone||"",age:0,height:0,goal:"",personalNotes:"",injuries:"",service_type:f.service_type}],
+      users:[...p.users,{id:uid,email:savedEmail,password:savedPassword,role:"client",name:f.name.trim(),clientId:id}],
       weightHistory:{ ...p.weightHistory, [id]: [] },
       coachNotes:{ ...p.coachNotes, [id]: [] },
     }));
@@ -5867,9 +5981,9 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     }
     let emailResult = null;
     if (sendEmail) {
-      emailResult = await requestAccessEmail({ name: f.name.trim(), email: cleanEmail, password: f.password });
+      emailResult = await requestAccessEmail({ name: f.name.trim(), email: savedEmail, password: savedPassword });
     }
-    setCreatedInfo({ name: f.name.trim(), email: cleanEmail, password: f.password, emailResult });
+    setCreatedInfo({ name: f.name.trim(), email: savedEmail, password: savedPassword, emailResult });
   };
 
   if (createdInfo) {
@@ -5881,25 +5995,13 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
           Usuario: <strong style={{ color: t.text }}>{createdInfo.email}</strong><br/>
           Contraseña: <strong style={{ color: t.text, fontFamily: "monospace", letterSpacing: "0.06em" }}>{createdInfo.password}</strong>
         </div>
-        {er?.ok && (
-          <div style={{ fontSize: 13, color: t.accent, marginBottom: 12 }}>✉️ Email de acceso enviado a {createdInfo.email}.</div>
-        )}
-        {er && !er.ok && (
-          <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.6, marginBottom: 12 }}>
-            {er.notConfigured
-              ? "⚠️ El email automático aún no está configurado, así que no se ha enviado. Envíalo tú con el botón de abajo o copia la contraseña."
-              : "⚠️ No se pudo enviar el email de acceso. Envíalo tú con el botón de abajo o copia la contraseña."}
-          </div>
-        )}
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <AccessEmailActions name={createdInfo.name} email={createdInfo.email}
+          password={createdInfo.password} initialResult={er}/>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
           <Btn onClick={async () => {
             if (await copyText(createdInfo.password)) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
             else alert("No se pudo copiar. Apunta la contraseña manualmente.");
           }} variant="ghost" size="sm">{copied ? "✓ Copiada" : "📋 Copiar contraseña"}</Btn>
-          <a href={accessMailtoHref(createdInfo)}
-            style={{ display: "inline-flex", alignItems: "center", background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "8px 14px", color: t.accent, fontSize: 12, fontWeight: 700, textDecoration: "none", fontFamily: "inherit" }}>
-            ✉️ Abrir email en mi correo
-          </a>
           <Btn onClick={onDone} size="sm">Hecho</Btn>
         </div>
       </Card>
@@ -5921,13 +6023,13 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
       )}
       <Card>
         <Field label="NOMBRE COMPLETO *" {...fld("name")}/>
-        <Field label="USUARIO *" {...fld("email")}/>
+        <Field label="USUARIO *" {...fld("email")} autoComplete="off" autoCapitalize="none"/>
         {/* Password field with generator */}
         <div style={{marginBottom:16}}>
           <div style={{color:t.textSub,fontSize:11,fontWeight:700,letterSpacing:"0.07em",marginBottom:7}}>CONTRASEÑA *</div>
           <div style={{display:"flex",gap:8}}>
             <div style={{position:"relative",flex:1}}>
-              <input value={f.password} aria-label="Contraseña de la clienta" onChange={e=>setF(p=>({...p,password:e.target.value}))}
+              <input value={f.password} aria-label="Contraseña de la clienta" autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e=>setF(p=>({...p,password:e.target.value}))}
                 style={{width:"100%",background:t.bgInput,border:`1.5px solid ${t.border}`,borderRadius:12,padding:"13px 16px",color:t.text,fontSize:15,fontFamily:"inherit",outline:"none",boxSizing:"border-box"}}
                 placeholder="Contraseña"/>
             </div>
@@ -5945,16 +6047,8 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
               💡 Copia la contraseña antes de crear la cuenta para enviársela.
             </div>
           )}
-          <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 12, cursor: "pointer" }}>
-            <input type="checkbox" checked={sendEmail} onChange={e => setSendEmail(e.target.checked)}
-              style={{ width: 18, height: 18, marginTop: 1, accentColor: "#e58cc4", flexShrink: 0 }}/>
-            <span style={{ fontSize: 13, color: t.text, lineHeight: 1.5 }}>
-              ✉️ Enviarle un email con su usuario y contraseña al crearla
-              <span style={{ display: "block", fontSize: 11, color: t.textDim, marginTop: 2 }}>
-                Si el servicio de email aún no está configurado, te avisará y podrás enviárselo desde tu correo.
-              </span>
-            </span>
-          </label>
+          <AccessEmailCheckbox checked={sendEmail} onChange={setSendEmail}
+            label="Enviarle un email con su usuario y contraseña al crearla"/>
         </div>
 
         <div style={{fontSize:12,color:t.textSub,marginBottom:16,lineHeight:1.5}}>
@@ -6378,10 +6472,11 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
       validatePhone(f.phone),
     ]);
     if (vErr) return alert(vErr);
-    if (!newPass && newPass2) { setPassErr("Introduce primero la nueva contraseña"); return; }
-    if (newPass && !newPass2) { setPassErr("Repite la nueva contraseña"); return; }
-    if (newPass && newPass !== newPass2) { setPassErr("Las contraseñas no coinciden"); return; }
-    if (newPass && newPass.length < 6) { setPassErr("Mínimo 6 caracteres"); return; }
+    const cleanNewPass = cleanPasswordOf(newPass);
+    if (!cleanNewPass && cleanPasswordOf(newPass2)) { setPassErr("Introduce primero la nueva contraseña"); return; }
+    if (cleanNewPass && !cleanPasswordOf(newPass2)) { setPassErr("Repite la nueva contraseña"); return; }
+    if (cleanNewPass && cleanNewPass !== cleanPasswordOf(newPass2)) { setPassErr("Las contraseñas no coinciden"); return; }
+    if (cleanNewPass && cleanNewPass.length < 6) { setPassErr("Mínimo 6 caracteres"); return; }
     setPassErr("");
     setSaving(true);
     // Patch SOLO de los campos del onboarding: no reescribir la fila completa
@@ -6397,20 +6492,20 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
       goal: String(f.goal).trim(),
       personal_notes: f.personalNotes || null,
       injuries: f.injuries || null,
-      ...(newPass ? { password: newPass, password_changed: true } : {}),
+      ...(cleanNewPass ? { password: cleanNewPass, password_changed: true } : {}),
     });
     setSaving(false);
     if (!res) return alert(sbErr("No se pudo guardar tu perfil"));
-    if (newPass) updateRemembered(client.email);
+    if (cleanNewPass) updateRemembered(client.email);
     setDb(p => ({
       ...p,
       clients: p.clients.map(c => c.id === client.id ? {
         ...c, phone: f.phone, age, height, gender: f.gender,
         goal: String(f.goal).trim(), personalNotes: f.personalNotes, injuries: f.injuries,
-        ...(newPass ? { password: newPass, passwordChanged: true } : {}),
+        ...(cleanNewPass ? { password: cleanNewPass, passwordChanged: true } : {}),
       } : c),
-      users: newPass
-        ? p.users.map(u => u.clientId === client.id ? { ...u, password: newPass } : u)
+      users: cleanNewPass
+        ? p.users.map(u => u.clientId === client.id ? { ...u, password: cleanNewPass } : u)
         : p.users,
     }));
     onDone();
@@ -7680,8 +7775,9 @@ export default function App() {
   // Devuelve true, false (credenciales), "blocked", "inactive" o "network".
   // "network" = no se pudo comprobar (sb.select null): no cuenta como fallo
   // ni debe borrar el usuario recordado.
-  const login = useCallback(async (rawEmail, password) => {
+  const login = useCallback(async (rawEmail, rawPassword) => {
     const email = cleanEmailOf(rawEmail);
+    const password = cleanPasswordOf(rawPassword);
     if (!email || !password) return false;
     const emailPattern = ilikePattern(email);
     // ── Brute force: 5 fallos seguidos en 15 min, contando solo los
@@ -7701,7 +7797,7 @@ export default function App() {
     // la query string. Siempre revalidar contra Supabase.
     const adminRows = await sb.select("admins", `?email=ilike.${encodeURIComponent(emailPattern)}`);
     if (!Array.isArray(adminRows)) return "network";
-    const a = adminRows.find(x => x.password === password);
+    const a = adminRows.find(x => cleanPasswordOf(x.password) === password);
     if (a) {
       const adminUser = { id: a.id, email: a.email, role: a.role, name: a.name, passwordChanged: a.password_changed || false };
       setDb(p => ({ ...p, users: p.users.find(u => u.id === a.id) ? p.users : [...p.users, { ...adminUser, password: a.password }] }));
@@ -7717,7 +7813,7 @@ export default function App() {
 
     const clientRows = await sb.select("clients", `?email=ilike.${encodeURIComponent(emailPattern)}`);
     if (!Array.isArray(clientRows)) return "network";
-    const c = clientRows.find(x => x.password === password);
+    const c = clientRows.find(x => cleanPasswordOf(x.password) === password);
     if (c) {
       if (c.status && c.status !== "active") return "inactive";
       const clientUser = {
