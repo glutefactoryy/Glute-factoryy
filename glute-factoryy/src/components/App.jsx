@@ -6998,7 +6998,12 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
 
   const uploadPhoto = async (blob, clientId, weekNum, pose, onProgress) => {
     const MAX_ATTEMPTS = 3;
-    const path = `${clientId}/semana-${weekNum}-${pose}.jpg`;
+    // Ruta única por subida (Pol, 2026-12-19): al editar un check-in con
+    // fotos nuevas no se sobrescribe la misma URL, porque el navegador/CDN
+    // servía la foto antigua desde caché. URL nueva = foto nueva visible.
+    const safeWeek = String(weekNum).replace(/[^a-zA-Z0-9_-]/g, "-");
+    const version = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const path = `${clientId}/semana-${safeWeek}-${pose}-v${version}.jpg`;
     let lastError = null;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -7142,6 +7147,15 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         setUploadProgress("");
         return;
       }
+
+      // Fotos sustituidas al editar: borrar las antiguas ya guardada la
+      // nueva URL en BD (best effort; si falla, la nueva ya es la visible).
+      const replacedOld = [
+        [existing?.photoFront, photoFrontUrl],
+        [existing?.photoSide, photoSideUrl],
+        [existing?.photoBack, photoBackUrl],
+      ].filter(([oldUrl, newUrl]) => oldUrl && newUrl && oldUrl !== newUrl).map(([oldUrl]) => oldUrl);
+      if (replacedOld.length) await Promise.all([...new Set(replacedOld)].map(u => deleteStorageUrl(u)));
 
       // Sync weight: primero servidor, luego local (si falla no se muestra)
       if (form.weight && isFinite(parseNum(form.weight))) {
