@@ -69,6 +69,26 @@ function oauthConfig() {
 }
 
 async function googleAccessToken() {
+  // OAuth de la cuenta dueña primero: la cuenta de servicio no tiene cuota
+  // para ser dueña de archivos en un Drive personal (403 al subir PDF).
+  const oauth = oauthConfig();
+  if (oauth) {
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: oauth.clientId,
+        client_secret: oauth.clientSecret,
+        refresh_token: oauth.refreshToken,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw Object.assign(new Error("google_token"), { code: `google_token_${r.status}` });
+    const data = await r.json().catch(() => null);
+    if (!data?.access_token) throw Object.assign(new Error("google_token"), { code: "google_token_empty" });
+    return data.access_token;
+  }
   const sa = serviceAccount();
   if (sa) {
     const now = Math.floor(Date.now() / 1000);
@@ -86,24 +106,6 @@ async function googleAccessToken() {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwt,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw Object.assign(new Error("google_token"), { code: `google_token_${r.status}` });
-    const data = await r.json().catch(() => null);
-    if (!data?.access_token) throw Object.assign(new Error("google_token"), { code: "google_token_empty" });
-    return data.access_token;
-  }
-  const oauth = oauthConfig();
-  if (oauth) {
-    const r = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: oauth.clientId,
-        client_secret: oauth.clientSecret,
-        refresh_token: oauth.refreshToken,
       }),
       signal: AbortSignal.timeout(15000),
     });
@@ -428,7 +430,7 @@ export async function POST(req) {
           body: pdf,
           signal: AbortSignal.timeout(60000),
         });
-      if (!r.ok) throw Object.assign(new Error("drive_update"), { code: `drive_update_${r.status}` });
+      if (!r.ok) { const err = await r.json().catch(() => null); throw Object.assign(new Error("drive_update"), { code: `drive_update_${r.status}_${err?.error?.errors?.[0]?.reason || err?.error?.status || "?"}` }); }
       file = await r.json().catch(() => null);
     } else {
       const boundary = `gf-report-${Date.now()}`;
@@ -446,7 +448,7 @@ export async function POST(req) {
           body: payload,
           signal: AbortSignal.timeout(60000),
         });
-      if (!r.ok) throw Object.assign(new Error("drive_upload"), { code: `drive_upload_${r.status}` });
+      if (!r.ok) { const err = await r.json().catch(() => null); throw Object.assign(new Error("drive_upload"), { code: `drive_upload_${r.status}_${err?.error?.errors?.[0]?.reason || err?.error?.status || "?"}` }); }
       file = await r.json().catch(() => null);
     }
     if (!file?.id) throw Object.assign(new Error("drive_upload"), { code: "drive_upload_empty" });

@@ -109,6 +109,26 @@ function oauthConfig() {
 }
 
 async function googleAccessToken() {
+  // OAuth de la cuenta dueña primero: la cuenta de servicio no tiene cuota
+  // para ser dueña de archivos en un Drive personal (403 al subir PDF).
+  const oauth = oauthConfig();
+  if (oauth) {
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: oauth.clientId,
+        client_secret: oauth.clientSecret,
+        refresh_token: oauth.refreshToken,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw Object.assign(new Error("google_token"), { code: `google_token_${r.status}` });
+    const data = await r.json().catch(() => null);
+    if (!data?.access_token) throw Object.assign(new Error("google_token"), { code: "google_token_empty" });
+    return data.access_token;
+  }
   const sa = serviceAccount();
   if (sa) {
     const now = Math.floor(Date.now() / 1000);
@@ -126,24 +146,6 @@ async function googleAccessToken() {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwt,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw Object.assign(new Error("google_token"), { code: `google_token_${r.status}` });
-    const data = await r.json().catch(() => null);
-    if (!data?.access_token) throw Object.assign(new Error("google_token"), { code: "google_token_empty" });
-    return data.access_token;
-  }
-  const oauth = oauthConfig();
-  if (oauth) {
-    const r = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: oauth.clientId,
-        client_secret: oauth.clientSecret,
-        refresh_token: oauth.refreshToken,
       }),
       signal: AbortSignal.timeout(15000),
     });
