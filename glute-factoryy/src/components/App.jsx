@@ -1749,15 +1749,15 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
 
-      {/* Prioridad: Dieta, Rutina y Reporte */}
+      {/* Prioridad: Dieta, Rutina y Reporte — Inicio limpio, sin clutter */}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {primaryCards.map(card => (
           <button key={card.id} onClick={() => (card.id === "tracking" ? onGoToCheckin() : onGoTo && onGoTo(card.id))}
-            style={{ width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: "linear-gradient(135deg, rgba(229,140,196,0.16), rgba(229,140,196,0.05))", border: "1.5px solid rgba(229,140,196,0.35)", borderRadius: 18, padding: "18px", display: "flex", alignItems: "center", gap: 14, boxShadow: "0 6px 18px rgba(229,140,196,0.10)" }}>
-            <span style={{ width: 52, height: 52, borderRadius: 14, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0 }}>{card.icon}</span>
+            style={{ width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: "linear-gradient(135deg, rgba(229,140,196,0.16), rgba(229,140,196,0.05))", border: "1.5px solid rgba(229,140,196,0.35)", borderRadius: 18, padding: "16px", display: "flex", alignItems: "center", gap: 12, boxShadow: "0 6px 18px rgba(229,140,196,0.10)" }}>
+            <span style={{ width: 46, height: 46, borderRadius: 13, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 23, flexShrink: 0 }}>{card.icon}</span>
             <span style={{ flex: 1, minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: 17, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{card.title}</span>
-              <span style={{ display: "block", fontSize: 13, color: t.textSub, marginTop: 2, lineHeight: 1.4 }}>{card.sub}</span>
+              <span style={{ display: "block", fontSize: 16, fontWeight: 900, color: t.text, letterSpacing: "-0.02em" }}>{card.title}</span>
+              <span style={{ display: "block", fontSize: 12, color: t.textSub, marginTop: 2, lineHeight: 1.4 }}>{card.sub}</span>
             </span>
             <span style={{ fontSize: 18, color: t.accent, fontWeight: 900, flexShrink: 0 }}>→</span>
           </button>
@@ -1766,102 +1766,73 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
 
       {/* Questionnaire reminder — only if NOT completed */}
       {!hasQuestionnaire && (
-        <div style={{ background: "linear-gradient(135deg, rgba(229,140,196,0.12), rgba(229,140,196,0.04))", border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 16, padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}>
-          <span style={{ fontSize: 26, flexShrink: 0, marginTop: 2 }}>📋</span>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 800, color: t.text, marginBottom: 4 }}>Cuestionario inicial pendiente</div>
-            <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 12 }}>Rellena este cuestionario para que tu coach pueda personalizar tu plan al máximo. Son solo unos minutos.</div>
-            <button onClick={onGoToQuestionnaire}
-              style={{ background: "linear-gradient(135deg, #e58cc4, #c45a9e)", color: "white", border: "none", borderRadius: 10, padding: "9px 18px", minHeight: 40, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", boxShadow: "0 4px 12px rgba(229,140,196,0.3)" }}>
-              Rellenar ahora →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cuota y renovación */}
-      {mySub && (
-        <Card accent>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 3 }}>💰 TU CUOTA{mySub.plan_type ? ` · ${PLAN_LABELS[mySub.plan_type] || mySub.plan_type}` : ""}</div>
-              <div style={{ fontSize: 22, fontWeight: 900, color: t.text }}>{fmtEUR(mySub.price)}</div>
-            </div>
-            <div style={{ textAlign: "right" }}>
-              <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, marginBottom: 3 }}>PRÓXIMA RENOVACIÓN</div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: t.text }}>{fmtD(mySub.next_renewal_date)}</div>
-              {mySub.last_payment_date && <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Último pago: {fmtD(mySub.last_payment_date)}</div>}
-            </div>
-          </div>
-        </Card>
+        <button onClick={onGoToQuestionnaire}
+          style={{ width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: "rgba(229,140,196,0.08)", border: "1.5px solid rgba(229,140,196,0.3)", borderRadius: 16, padding: "14px 16px", display: "flex", gap: 12, alignItems: "center" }}>
+          <span style={{ fontSize: 22, flexShrink: 0 }}>📋</span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 14, fontWeight: 800, color: t.text }}>Cuestionario inicial pendiente</span>
+            <span style={{ display: "block", fontSize: 12, color: t.textSub, marginTop: 2 }}>Rellénalo en unos minutos →</span>
+          </span>
+        </button>
       )}
 
       {mySub && subStatus.status === "overdue" && (
-        <div role="alert" style={{ background: t.dangerAlpha, border: "1.5px solid rgba(224,90,90,0.35)", borderRadius: 16, padding: "14px 16px", display: "flex", gap: 12 }}>
-          <span style={{ fontSize: 20, flexShrink: 0 }}>⚠️</span>
-          <div style={{ fontSize: 13, color: t.text, lineHeight: 1.55 }}>
-            <strong>Tu cuota está vencida</strong>{isValidDateStr(mySub.next_renewal_date) ? <> desde el {fmtD(mySub.next_renewal_date)}</> : null}. Habla con tu coach para renovarla y seguir sin interrupciones.
-          </div>
+        <div role="alert" style={{ background: t.dangerAlpha, border: "1.5px solid rgba(224,90,90,0.35)", borderRadius: 16, padding: "12px 14px", fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+          ⚠️ <strong>Tu cuota está vencida</strong>{isValidDateStr(mySub.next_renewal_date) ? <> desde el {fmtD(mySub.next_renewal_date)}</> : null}. Habla con tu coach para renovarla.
         </div>
       )}
       {mySub && subStatus.status === "warning" && (
-        <div style={{ background: "rgba(240,160,48,0.08)", border: "1.5px solid rgba(240,160,48,0.3)", borderRadius: 16, padding: "12px 16px", fontSize: 13, color: t.text, lineHeight: 1.55 }}>
+        <div style={{ background: "rgba(240,160,48,0.08)", border: "1.5px solid rgba(240,160,48,0.3)", borderRadius: 16, padding: "12px 14px", fontSize: 13, color: t.text, lineHeight: 1.5 }}>
           ⏳ Tu cuota vence {isValidDateStr(mySub.next_renewal_date) ? <>el {fmtD(mySub.next_renewal_date)}</> : "pronto"}.
         </div>
       )}
 
-      {/* Goal banner */}
-      <div style={{ background: `linear-gradient(135deg, rgba(229,140,196,0.15), rgba(229,140,196,0.05))`, border: `1px solid rgba(229,140,196,0.2)`, borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14 }}>
-        <div style={{ width: 42, height: 42, borderRadius: 12, background: t.accentAlpha, display: "flex", alignItems: "center", justifyContent: "center", color: t.accent, flexShrink: 0 }}>
-          <Icon n="target" s={20}/>
-        </div>
-        <div>
-          <div style={{ fontSize: 11, color: t.accent, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 3 }}>OBJETIVO</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: t.text }}>{client.goal}</div>
-        </div>
-      </div>
-
-      {/* Stats row */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-        <Card accent style={{ padding: "18px 16px" }}>
-          <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>PESO ACTUAL</div>
-          <div style={{ fontSize: 30, fontWeight: 900, color: t.text, letterSpacing: "-0.04em", lineHeight: 1 }}>
-            {lastW?.weight ?? "—"}
-            <span style={{ fontSize: 14, color: t.textSub, fontWeight: 500, marginLeft: 3 }}>kg</span>
+      {/* Resumen compacto: objetivo, peso, semanas y cuota en una sola tarjeta */}
+      <Card style={{ padding: "6px 16px" }}>
+        {client.goal && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: `1px solid ${t.border}` }}>
+            <span style={{ color: t.accent, display: "flex", flexShrink: 0 }}><Icon n="target" s={17}/></span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Objetivo</span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: t.text, textAlign: "right" }}>{client.goal}</span>
           </div>
-          {diff && parseFloat(diff) !== 0 && <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600, color: parseFloat(diff) > 0 ? t.warn : t.accent }}>
-            {parseFloat(diff) > 0 ? "▲" : "▼"} {Math.abs(diff)} kg desde el registro anterior
-          </div>}
-        </Card>
-        <Card style={{ padding: "18px 16px" }}>
-          <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>SEMANAS</div>
-          <div style={{ fontSize: 30, fontWeight: 900, color: t.text, letterSpacing: "-0.04em", lineHeight: 1 }}>{weeks}</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginTop: 6, fontWeight: 500 }}>desde el inicio</div>
-        </Card>
-      </div>
+        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: `1px solid ${t.border}` }}>
+          <span style={{ fontSize: 15, flexShrink: 0 }}>⚖️</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Peso actual</span>
+          <span style={{ fontSize: 13, fontWeight: 700, color: t.text, textAlign: "right" }}>
+            {lastW?.weight ?? "—"} kg
+            {diff && parseFloat(diff) !== 0 && <span style={{ fontWeight: 600, color: parseFloat(diff) > 0 ? t.warn : t.accent }}> · {parseFloat(diff) > 0 ? "▲" : "▼"} {Math.abs(diff)}</span>}
+          </span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: mySub ? `1px solid ${t.border}` : "none" }}>
+          <span style={{ fontSize: 15, flexShrink: 0 }}>🗓️</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Semanas</span>
+          <span style={{ fontSize: 13, fontWeight: 700, color: t.text }}>{weeks} desde el inicio</span>
+        </div>
+        {mySub && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0" }}>
+            <span style={{ fontSize: 15, flexShrink: 0 }}>💰</span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Cuota{mySub.plan_type ? ` · ${PLAN_LABELS[mySub.plan_type] || mySub.plan_type}` : ""}</span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: t.text, textAlign: "right" }}>
+              {fmtEUR(mySub.price)}
+              <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: t.textSub, marginTop: 1 }}>Renueva {fmtD(mySub.next_renewal_date)}{mySub.last_payment_date ? ` · Último pago ${fmtD(mySub.last_payment_date)}` : ""}</span>
+            </span>
+          </div>
+        )}
+      </Card>
 
-      {/* Last note */}
       {lastNote && (
-        <Card>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em" }}>ÚLTIMA NOTA DEL COACH</div>
-            <Pill color={lastNote.type==="injury"?"danger":lastNote.type==="progress"?"accent":"default"}>
-              {lastNote.type==="injury"?"Lesión":lastNote.type==="progress"?"Progreso":"General"}
-            </Pill>
+        <Card style={{ padding: "14px 16px" }}>
+          <div style={{ fontSize: 10, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 6 }}>
+            ÚLTIMA NOTA DEL COACH · {fmtDateShort(lastNote.date)}
           </div>
-          <div style={{ fontSize: 14, color: t.text, lineHeight: 1.6, marginBottom: 8 }}>{lastNote.note}</div>
-          <div style={{ fontSize: 12, color: t.textDim }}>{fmtDateShort(lastNote.date)}</div>
+          <div style={{ fontSize: 13, color: t.text, lineHeight: 1.55 }}>{lastNote.note}</div>
         </Card>
       )}
 
-      {/* Injury alert */}
       {!isNoInjuriesText(client.injuries) && (
-        <div style={{ background: t.dangerAlpha, border: `1.5px solid rgba(224,90,90,0.2)`, borderRadius: 16, padding: "14px 16px", display: "flex", gap: 12 }}>
-          <div style={{ color: t.danger, flexShrink: 0, marginTop: 1 }}><Icon n="alert" s={18}/></div>
-          <div>
-            <div style={{ fontSize: 10, color: t.danger, fontWeight: 700, letterSpacing: "0.05em", marginBottom: 4 }}>LIMITACIONES ACTUALES</div>
-            <div style={{ fontSize: 14, color: t.text, lineHeight: 1.55 }}>{client.injuries}</div>
-          </div>
+        <div style={{ background: t.dangerAlpha, border: `1.5px solid rgba(224,90,90,0.2)`, borderRadius: 16, padding: "12px 14px", fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+          <strong style={{ color: t.danger }}>Limitaciones actuales:</strong> {client.injuries}
         </div>
       )}
     </div>
@@ -2270,20 +2241,40 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     return { id: res[0].id, ...data };
   };
 
-  const saveExercise = async (exercise) => {
-    const key = `${curDay.name}|${exercise}`;
-    const inp = inputs[key] || {};
-    const kg = parseNum(inp.weight);
-    const reps = parseNum(inp.reps);
-    if ((!isFinite(kg) || kg <= 0) && (!isFinite(reps) || reps <= 0)) { setMsg("Pon peso o repeticiones."); return; }
+  const saveDay = async () => {
+    if (!curDay) return;
     if (!isValidDateStr(date)) { setMsg("Fecha no válida."); return; }
+    const filled = curDay.exercises.map(exercise => {
+      const key = `${curDay.name}|${exercise}`;
+      const inp = inputs[key] || {};
+      const kg = parseNum(inp.weight);
+      const reps = parseNum(inp.reps);
+      return { exercise, key, kg, reps };
+    }).filter(({ kg, reps }) => (isFinite(kg) && kg > 0) || (isFinite(reps) && reps > 0));
+    if (!filled.length) { setMsg("Pon peso o repeticiones en algún ejercicio."); return; }
     setBusy(true); setMsg("");
-    const entry = await saveEntry({ exercise, weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null, day: curDay.name, date });
+    const saved = [];
+    const failedKeys = new Set();
+    for (const { exercise, key, kg, reps } of filled) {
+      const entry = await saveEntry({ exercise, weightKg: isFinite(kg) && kg > 0 ? kg : null, reps: isFinite(reps) && reps > 0 ? reps : null, day: curDay.name, date });
+      if (entry) saved.push(entry); else failedKeys.add(key);
+    }
     setBusy(false);
-    if (!entry) { setMsg(sbErr("No se pudo guardar. Inténtalo de nuevo.")); return; }
-    setEntriesDb([entry, ...entries]);
-    setInputs(p => ({ ...p, [key]: {} }));
-    setMsg(`✓ ${exercise} guardado`);
+    if (saved.length) {
+      setEntriesDb([...saved.reverse(), ...entries]);
+      setInputs(p => {
+        const next = { ...p };
+        filled.forEach(({ key }) => { if (!failedKeys.has(key)) next[key] = {}; });
+        return next;
+      });
+    }
+    if (failedKeys.size) {
+      setMsg(sbErr(saved.length
+        ? `Se guardaron ${saved.length} de ${filled.length}. Revisa los que quedan y vuelve a guardar.`
+        : "No se pudo guardar. Inténtalo de nuevo."));
+      return;
+    }
+    setMsg(`✓ ${curDay.name} guardado (${saved.length} ejercicio${saved.length === 1 ? "" : "s"})`);
   };
 
   const saveEdit = async () => {
@@ -2425,12 +2416,16 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                           onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, weight: e.target.value } }))} style={{ ...inputStyle, flex: 1 }} />
                         <input aria-label={`Repeticiones en ${exercise}`} inputMode="numeric" placeholder="Reps" value={inp.reps || ""}
                           onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, reps: e.target.value } }))} style={{ ...inputStyle, flex: 0.8 }} />
-                        <Btn onClick={() => saveExercise(exercise)} disabled={busy} size="sm">Guardar</Btn>
                       </div>
                     )}
                   </div>
                 );
               })}
+              {!readOnly && curDay && curDay.exercises.length > 0 && (
+                <Btn onClick={saveDay} disabled={busy} full style={{ marginTop: 14 }}>
+                  {busy ? "Guardando…" : "Guardar"}
+                </Btn>
+              )}
             </>
           )}
 
