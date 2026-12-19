@@ -1974,52 +1974,181 @@ const RoutineDayDetail = ({ day: rawDay, dayIndex, totalDays, onBack }) => { con
 
 
 // ─── Lectura best-effort del PDF de rutina (en el navegador, sin inventar) ──
-// Extrae el texto de los streams del PDF (FlateDecode con DecompressionStream)
-// y busca cabeceras de día + líneas de ejercicio. Si el texto no es legible o
-// no salen ejercicios claros devuelve null: la estructura se crea a mano.
+// Extrae texto de los streams (FlateDecode con DecompressionStream). Soporta
+// PDFs tipo Google Docs/Skia: fuentes CID Identity-H con glifos hex <XXXX> Tj,
+// decodificados con el ToUnicode (bfchar/bfrange) de cada fuente, y saltos de
+// línea por cambio de posición (cm/Tm). Si no es legible devuelve texto que el
+// parser rechazará: la estructura se crea a mano, sin inventar ejercicios.
 const pdfStreamText = async (bytes) => {
   const latin = new TextDecoder("latin1").decode(bytes);
-  const chunks = [];
-  const re = /stream\r?\n/g;
-  let m;
-  while ((m = re.exec(latin)) !== null) {
-    const start = m.index + m[0].length;
-    const end = latin.indexOf("endstream", start);
-    if (end < 0) break;
-    let raw = bytes.slice(start, end);
-    while (raw.length && (raw[raw.length - 1] === 10 || raw[raw.length - 1] === 13)) raw = raw.slice(0, -1);
-    let text = null;
+  const inflate = async (raw) => {
     for (const fmt of ["deflate", "deflate-raw"]) {
       try {
         const ds = new DecompressionStream(fmt);
         const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
-        text = new TextDecoder("latin1").decode(buf);
-        break;
+        return new TextDecoder("latin1").decode(buf);
       } catch {}
     }
-    if (!text) text = new TextDecoder("latin1").decode(raw);
-    if (/Tj|TJ/.test(text)) chunks.push(text);
-    re.lastIndex = end + 9;
+    return null;
+  };
+  // Objetos: diccionario + stream decodificado (sin imágenes ni fuentes).
+  const objects = new Map();
+  const objRe = /(\d+)\s+0\s+obj\b/g;
+  let om;
+  while ((om = objRe.exec(latin)) !== null) {
+    const num = Number(om[1]);
+    const bodyStart = om.index + om[0].length;
+    const endObj = latin.indexOf("endobj", bodyStart);
+    if (endObj < 0) break;
+    const streamAt = latin.indexOf("stream", bodyStart);
+    let dict = latin.slice(bodyStart, endObj);
+    let text = null;
+    if (streamAt >= 0 && streamAt < endObj) {
+      dict = latin.slice(bodyStart, streamAt);
+      if (!/\/Subtype\s*\/Image/.test(dict) && !/\/Length1\b/.test(dict)) {
+        let start = streamAt + 6;
+        if (latin[start] === "\r") start++;
+        if (latin[start] === "\n") start++;
+        const end = latin.indexOf("endstream", start);
+        if (end > start) {
+          let raw = bytes.slice(start, end);
+          while (raw.length && (raw[raw.length - 1] === 10 || raw[raw.length - 1] === 13)) raw = raw.slice(0, -1);
+          text = /FlateDecode/.test(dict) ? await inflate(raw) : new TextDecoder("latin1").decode(raw);
+        }
+      }
+    }
+    objects.set(num, { dict, text });
+    objRe.lastIndex = endObj + 6;
   }
-  const lines = [];
+  // ToUnicode CMap -> Map código CID -> carácter Unicode.
+  const parseCMap = (cmapText) => {
+    const map = new Map();
+    if (!cmapText) return map;
+    const uni = (hex) => {
+      let s = "";
+      for (let i = 0; i + 4 <= hex.length; i += 4) s += String.fromCharCode(parseInt(hex.slice(i, i + 4), 16));
+      return s;
+    };
+    for (const sec of cmapText.matchAll(/beginbfchar([\s\S]*?)endbfchar/g))
+      for (const p of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g))
+        map.set(parseInt(p[1], 16), uni(p[2]));
+    for (const sec of cmapText.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+      for (const p of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g)) {
+        const lo = parseInt(p[1], 16), hi = parseInt(p[2], 16);
+        if (p[3]) {
+          const base = parseInt(p[3].slice(-4), 16), prefix = p[3].slice(0, -4);
+          for (let c = lo; c <= hi && c - lo < 1000; c++) map.set(c, uni(prefix + (base + c - lo).toString(16).padStart(4, "0")));
+        } else if (p[4]) {
+          const vals = [...p[4].matchAll(/<([0-9A-Fa-f]+)>/g)];
+          vals.forEach((v, i) => map.set(lo + i, uni(v[1])));
+        }
+      }
+    }
+    return map;
+  };
+  // Nombre de recurso /F9 -> CMap de su fuente (/ToUnicode).
+  const fontMaps = new Map();
+  for (const { dict } of objects.values())
+    for (const f of dict.matchAll(/\/(F\w+)\s+(\d+)\s+0\s+R/g)) {
+      const fontObj = objects.get(Number(f[2]));
+      const tu = fontObj?.dict.match(/\/ToUnicode\s+(\d+)\s+0\s+R/);
+      if (tu && !fontMaps.has(f[1])) fontMaps.set(f[1], parseCMap(objects.get(Number(tu[1]))?.text));
+    }
+  // Streams de contenido en orden de página (Kids -> Contents).
+  let contentNums = [];
+  for (const { dict } of objects.values()) {
+    const kids = dict.match(/\/Kids\s*\[([^\]]*)\]/);
+    if (kids && /\/Type\s*\/Pages/.test(dict)) {
+      for (const k of kids[1].matchAll(/(\d+)\s+0\s+R/g)) {
+        const page = objects.get(Number(k[1]));
+        const cont = page?.dict.match(/\/Contents\s+(?:\[([^\]]*)\]|(\d+)\s+0\s+R)/);
+        if (cont) {
+          if (cont[2]) contentNums.push(Number(cont[2]));
+          else for (const c of cont[1].matchAll(/(\d+)\s+0\s+R/g)) contentNums.push(Number(c[1]));
+        }
+      }
+    }
+  }
+  if (!contentNums.length)
+    contentNums = [...objects.entries()].filter(([, o]) => o.text && /\bTj\b|\bTJ\b/.test(o.text) && !/begincmap/.test(o.text)).map(([n]) => n);
   const unescapePdf = s => s.replace(/\\([nrtbf()\\])/g, (_, c) => ({ n: "\n", r: "", t: " ", b: "", f: "", "(": "(", ")": ")", "\\": "\\" }[c]))
     .replace(/\\([0-7]{1,3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
-  for (const chunk of chunks) {
-    const tok = /\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")|\[(?:[^\]])*\]\s*TJ|T\*|[-0-9.]+\s+[-0-9.]+\s+Td/g;
+  const decodeHex = (hex, cmap) => {
+    const cleanHex = hex.replace(/\s+/g, "");
+    if (/^FEFF/i.test(cleanHex)) {
+      let s = "";
+      for (let i = 4; i + 4 <= cleanHex.length; i += 4) s += String.fromCharCode(parseInt(cleanHex.slice(i, i + 4), 16));
+      return s;
+    }
+    if (cmap && cmap.size && cleanHex.length % 4 === 0) {
+      let s = "", mapped = 0;
+      for (let i = 0; i < cleanHex.length; i += 4) {
+        const ch = cmap.get(parseInt(cleanHex.slice(i, i + 4), 16));
+        if (ch !== undefined) { s += ch; mapped++; }
+      }
+      if (mapped) return s;
+    }
+    let s = "";
+    for (let i = 0; i + 2 <= cleanHex.length; i += 2) s += String.fromCharCode(parseInt(cleanHex.slice(i, i + 2), 16));
+    return s;
+  };
+  const decodeLiteral = (raw, cmap) => {
+    const s = unescapePdf(raw);
+    if (cmap && cmap.size && s.length >= 2 && s.length % 2 === 0) {
+      let out = "", mapped = 0;
+      for (let i = 0; i < s.length; i += 2) {
+        const ch = cmap.get((s.charCodeAt(i) << 8) | s.charCodeAt(i + 1));
+        if (ch !== undefined) { out += ch; mapped++; }
+      }
+      if (mapped >= s.length / 4) return out;
+    }
+    return s;
+  };
+  const out = [];
+  for (const num of contentNums) {
+    const chunk = objects.get(num)?.text;
+    if (!chunk) continue;
+    let cmap = null, cmY = 0, cmScaleY = 1, tmY = 0, tmInBT = false, lastBase = null;
+    const emit = (txt) => {
+      if (!txt) return;
+      const base = cmY + cmScaleY * tmY;
+      if (lastBase !== null && Math.abs(base - lastBase) > 4 && out.length && !out[out.length - 1].endsWith("\n")) out.push("\n");
+      lastBase = base;
+      out.push(txt);
+    };
+    const tok = /\/(\w+)\s+[\d.]+\s+Tf|([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+cm|([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm|([-\d.]+)\s+([-\d.]+)\s+Td|\bBT\b|T\*|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")|\[(?:[^\]])*\]\s*TJ/g;
     let t2;
     while ((t2 = tok.exec(chunk)) !== null) {
       const s = t2[0];
-      if (s === "T*" || /Td$/.test(s)) { lines.push("\n"); continue; }
-      const parts = [...s.matchAll(/\((?:\\.|[^\\()])*\)/g)].map(x => unescapePdf(x[0].slice(1, -1)));
-      if (parts.length) lines.push(parts.join(""), "\n");
+      if (t2[1]) { cmap = fontMaps.get(t2[1]) || cmap; continue; }
+      if (s.endsWith(" cm")) { cmScaleY = parseFloat(t2[5]) || 1; cmY = parseFloat(t2[7]) || 0; continue; }
+      if (s.endsWith(" Tm")) { tmY = parseFloat(t2[13]) || 0; tmInBT = true; continue; }
+      if (s.endsWith(" Td")) {
+        if (!tmInBT && parseFloat(t2[15]) !== 0 && out.length && !out[out.length - 1].endsWith("\n")) out.push("\n");
+        continue;
+      }
+      if (s === "BT") { tmInBT = false; continue; }
+      if (s === "T*") { if (out.length && !out[out.length - 1].endsWith("\n")) out.push("\n"); continue; }
+      if (t2[16] !== undefined) { emit(decodeHex(t2[16], cmap)); continue; }
+      if (s.startsWith("(")) { emit(decodeLiteral(s.slice(1, s.lastIndexOf(")")), cmap)); continue; }
+      if (s.startsWith("[")) {
+        let txt = "";
+        for (const part of s.matchAll(/<([0-9A-Fa-f\s]+)>|\((?:\\.|[^\\()])*\)|(-?[\d.]+)/g)) {
+          if (part[1] !== undefined) txt += decodeHex(part[1], cmap);
+          else if (part[0].startsWith("(")) txt += decodeLiteral(part[0].slice(1, -1), cmap);
+          else if (parseFloat(part[0]) < -200) txt += " ";
+        }
+        emit(txt);
+      }
     }
+    out.push("\n");
   }
-  return lines.join("");
+  return out.join("");
 };
 
 const parseRoutineText = (text) => {
   if (!text) return null;
-  const clean = text.replace(/\u0000/g, "");
+  const clean = text.replace(/[\u0000\u200b\ufeff]/g, "");
   const letters = (clean.match(/[a-záéíóúñü]/gi) || []).length;
   if (letters < 40 || letters / Math.max(clean.length, 1) < 0.3) return null;
   const junk = /^(rutina|semana|descanso|series|repeticiones|reps|p[áa]gina|glutefactory|bicepsfactory|nombre|fecha|ejercicio|rir|notas?|coach|entrenamiento|plan|cliente|versi[óo]n|sistema de entreno|importante)\b/i;
@@ -2209,16 +2338,24 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     try {
       const parsed = await extractRoutineFromPdf(pdfUrl);
       if (!parsed) {
-        setMsg("No he podido leer los ejercicios del PDF con fiabilidad. Crea los días a mano abajo; no te invento ejercicios.");
-        setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
+        if (days.length) {
+          setMsg("No he podido leer los ejercicios del PDF con fiabilidad. Tu panel actual se queda como está.");
+        } else {
+          setMsg("No he podido leer los ejercicios del PDF con fiabilidad. Crea los días a mano abajo; no te invento ejercicios.");
+          setStructDraft([{ name: "Día 1", exercises: [] }]);
+        }
         return;
       }
       const ok = await saveStructure(parsed, "pdf");
       setMsg(ok ? "✓ Rutina leída del PDF. Revisa los días y ejercicios; puedes editarlos." : sbErr("Se leyó pero no se pudo guardar."));
       if (ok) setDayIdx(0);
     } catch {
-      setMsg("No he podido descargar/leer el PDF. Crea los días a mano abajo.");
-      setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
+      if (days.length) {
+        setMsg("No he podido descargar/leer el PDF. Tu panel actual se queda como está.");
+      } else {
+        setMsg("No he podido descargar/leer el PDF. Crea los días a mano abajo.");
+        setStructDraft([{ name: "Día 1", exercises: [] }]);
+      }
     } finally { setBusy(false); }
   };
 
