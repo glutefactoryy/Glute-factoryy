@@ -743,11 +743,12 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
         try {
           const d = JSON.parse(n.note || "{}");
           const kg = parseNum(d.weightKg); const reps = parseNum(d.reps);
-          if (d.exercise && isValidDateStr(d.date) && (isFinite(kg) || isFinite(reps))) {
+          const note = String(d.note || "").trim();
+          if (d.exercise && isValidDateStr(d.date) && (isFinite(kg) || isFinite(reps) || note)) {
             if (!ewl[n.client_id]) ewl[n.client_id] = [];
             ewl[n.client_id].push({ id: n.id, exercise: String(d.exercise),
               weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null,
-              day: String(d.day || ""), date: d.date });
+              note, day: String(d.day || ""), date: d.date });
           }
         } catch {}
         return;
@@ -2174,7 +2175,7 @@ const extractRoutineFromPdf = async (url) => {
 // Días: rutina estructurada si existe; si no, estructura guardada
 // (coach_notes type="routine_structure", leída del PDF o creada a mano).
 // Registros: coach_notes type="exercise_weight" (note = JSON con
-// exercise, weightKg, reps, day, date). Clienta crea/edita/borra registros;
+// exercise, weightKg, reps, note=sensaciones, day, date). Clienta crea/edita/borra registros;
 // admin los ve en la ficha. La estructura de días es editable por ambas.
 const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, setDb, readOnly = false }) => {
   const entries = [...asArray(rawEntries)].filter(Boolean)
@@ -2191,10 +2192,11 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
   const [dayIdx, setDayIdx] = useState(0);
   const [date, setDate] = useState(localToday());
   const [inputs, setInputs] = useState({});
+  const [noteOpen, setNoteOpen] = useState({});
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState(null); // entry en edición (historial)
-  const [editForm, setEditForm] = useState({ exercise: "", weight: "", reps: "", date: localToday(), day: "" });
+  const [editForm, setEditForm] = useState({ exercise: "", weight: "", reps: "", note: "", date: localToday(), day: "" });
   const [structDraft, setStructDraft] = useState(null); // null = no editando estructura
 
   const inputStyle = { background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 11px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", minWidth: 0 };
@@ -2230,14 +2232,15 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
       const inp = inputs[key] || {};
       const kg = parseNum(inp.weight);
       const reps = parseNum(inp.reps);
-      return { exercise, key, kg, reps };
-    }).filter(({ kg, reps }) => (isFinite(kg) && kg > 0) || (isFinite(reps) && reps > 0));
-    if (!filled.length) { setMsg("Pon peso o repeticiones en algún ejercicio."); return; }
+      const note = String(inp.note || "").trim().slice(0, 500);
+      return { exercise, key, kg, reps, note };
+    }).filter(({ kg, reps, note }) => (isFinite(kg) && kg > 0) || (isFinite(reps) && reps > 0) || note);
+    if (!filled.length) { setMsg("Pon peso, repeticiones o una anotación en algún ejercicio."); return; }
     setBusy(true); setMsg("");
     const saved = [];
     const failedKeys = new Set();
-    for (const { exercise, key, kg, reps } of filled) {
-      const entry = await saveEntry({ exercise, weightKg: isFinite(kg) && kg > 0 ? kg : null, reps: isFinite(reps) && reps > 0 ? reps : null, day: curDay.name, date });
+    for (const { exercise, key, kg, reps, note } of filled) {
+      const entry = await saveEntry({ exercise, weightKg: isFinite(kg) && kg > 0 ? kg : null, reps: isFinite(reps) && reps > 0 ? reps : null, note, day: curDay.name, date });
       if (entry) saved.push(entry); else failedKeys.add(key);
     }
     setBusy(false);
@@ -2246,6 +2249,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
       setInputs(p => {
         const next = { ...p };
         filled.forEach(({ key }) => { if (!failedKeys.has(key)) next[key] = {}; });
+        setNoteOpen(p => { const n = { ...p }; filled.forEach(({ key }) => { if (!failedKeys.has(key)) delete n[key]; }); return n; });
         return next;
       });
     }
@@ -2262,7 +2266,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     const kg = parseNum(editForm.weight); const reps = parseNum(editForm.reps);
     if (!editForm.exercise.trim() || !isValidDateStr(editForm.date)) { setMsg("Revisa ejercicio y fecha."); return; }
     setBusy(true); setMsg("");
-    const entry = await saveEntry({ exercise: editForm.exercise.trim(), weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null, day: editForm.day || "", date: editForm.date }, editing);
+    const entry = await saveEntry({ exercise: editForm.exercise.trim(), weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null, note: String(editForm.note || "").trim().slice(0, 500), day: editForm.day || "", date: editForm.date }, editing);
     setBusy(false);
     if (!entry) { setMsg(sbErr("No se pudo guardar.")); return; }
     setEntriesDb(entries.map(e => e.id === editing ? entry : e));
@@ -2389,15 +2393,27 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                   <div key={key} style={{ padding: "10px 0", borderTop: `1px solid ${t.border}` }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
                       <div style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: t.text }}>{exercise}</div>
-                      {prevWeek && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>semana anterior: {entryLabel(prevWeek)} · {fmtDateShort(prevWeek.date)}</div>}
+                      {prevWeek && entryLabel(prevWeek) && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>semana anterior: {entryLabel(prevWeek)} · {fmtDateShort(prevWeek.date)}</div>}
                     </div>
                     {!readOnly && (
-                      <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                        <input aria-label={`Peso en ${exercise}`} inputMode="decimal" placeholder="Peso kg" value={inp.weight || ""}
-                          onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, weight: e.target.value } }))} style={{ ...inputStyle, flex: 1 }} />
-                        <input aria-label={`Repeticiones en ${exercise}`} inputMode="numeric" placeholder="Reps" value={inp.reps || ""}
-                          onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, reps: e.target.value } }))} style={{ ...inputStyle, flex: 0.8 }} />
-                      </div>
+                      <>
+                        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                          <input aria-label={`Peso en ${exercise}`} inputMode="decimal" placeholder="Peso kg" value={inp.weight || ""}
+                            onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, weight: e.target.value } }))} style={{ ...inputStyle, flex: 1 }} />
+                          <input aria-label={`Repeticiones en ${exercise}`} inputMode="numeric" placeholder="Reps" value={inp.reps || ""}
+                            onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, reps: e.target.value } }))} style={{ ...inputStyle, flex: 0.8 }} />
+                        </div>
+                        {noteOpen[key] || inp.note ? (
+                          <input aria-label={`Sensaciones en ${exercise}`} placeholder="Sensaciones… (opcional)" maxLength={500} value={inp.note || ""}
+                            onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, note: e.target.value } }))}
+                            style={{ ...inputStyle, width: "100%", marginTop: 6, padding: "7px 10px", fontSize: 12 }} />
+                        ) : (
+                          <button type="button" onClick={() => setNoteOpen(p => ({ ...p, [key]: true }))}
+                            style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.textDim, padding: "5px 0 0" }}>
+                            ＋ sensaciones
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 );
@@ -2487,12 +2503,13 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.exercise}</div>
                     <div style={{ fontSize: 11, color: t.textSub }}>{[e.day, fmtDateShort(e.date)].filter(Boolean).join(" · ")}</div>
+                    {e.note && <div style={{ fontSize: 11, color: t.textSub, fontStyle: "italic", marginTop: 2 }}>“{e.note}”</div>}
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, whiteSpace: "nowrap" }}>{entryLabel(e)}</div>
                   {!readOnly && (
                     <>
                       <button type="button" aria-label={`Editar ${e.exercise}`}
-                        onClick={() => { setEditing(e.id); setEditForm({ exercise: e.exercise, weight: e.weightKg ?? "", reps: e.reps ?? "", date: e.date, day: e.day || "" }); }}
+                        onClick={() => { setEditing(e.id); setEditForm({ exercise: e.exercise, weight: e.weightKg ?? "", reps: e.reps ?? "", note: e.note || "", date: e.date, day: e.day || "" }); }}
                         style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, minWidth: 36, minHeight: 36, fontSize: 14 }}>✏️</button>
                       <button type="button" aria-label={`Borrar ${e.exercise}`} onClick={() => removeEntry(e)} disabled={busy}
                         style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -2509,6 +2526,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                       <input aria-label="Repeticiones" inputMode="numeric" placeholder="Reps" value={editForm.reps} onChange={ev => setEditForm(f => ({ ...f, reps: ev.target.value }))} style={{ ...inputStyle, flex: 0.8 }} />
                       <input aria-label="Fecha" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} style={{ ...inputStyle, flex: 1.2 }} />
                     </div>
+                    <input aria-label="Sensaciones" placeholder="Sensaciones… (opcional)" maxLength={500} value={editForm.note} onChange={ev => setEditForm(f => ({ ...f, note: ev.target.value }))} style={{ ...inputStyle, width: "100%", padding: "7px 10px", fontSize: 12 }} />
                     <div style={{ display: "flex", gap: 8 }}>
                       <Btn onClick={saveEdit} disabled={busy} size="sm" style={{ flex: 1 }}>Guardar cambios</Btn>
                       <Btn onClick={() => setEditing(null)} variant="ghost" size="sm">Cancelar</Btn>
