@@ -4414,12 +4414,18 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
   // extras con clave «YYYY-WW#…» (hasCheckinForWeek compara la base).
   const relevantWeekKey = getCalWeekKey(new Date());
 
+  // Pendientes en admin = TODAS sin check-in esta semana (Pol, 2026-12-19),
+  // incluidas las que aún no han hecho el primero (se marcan 🆕 en la lista).
+  // La regla de cliente nueva se mantiene en su pantalla: a ella no se le
+  // marca pendiente/atrasada hasta su primer check-in.
+  const doneCount = clients.filter(c => hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey)).length;
+  const pendingCount = clients.length - doneCount;
+
   const filtered = clients
     .filter(c => {
       const hasCheckin = hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey);
       if (filter === "done") return hasCheckin;
-      // Sin primer check-in aún no cuenta como pendiente
-      if (filter === "pending") return !hasCheckin && hasAnyCheckin(db.checkins?.[c.id]);
+      if (filter === "pending") return !hasCheckin;
       if (filter === "active") return c.status === "active";
       if (filter === "inactive") return c.status !== "active";
       return true;
@@ -4462,7 +4468,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
 
     {/* Single filter row */}
     <div style={{ overflowX: "auto", display: "flex", gap: 8, paddingBottom: 2, scrollbarWidth: "none" }}>
-      {[["all","Todas"],["done","✅ Check-in"],["pending","⏳ Pendientes"],["active","🟢 Activas"],["inactive","⚫ Inactivas"],["az","A-Z"]].map(([val, lbl]) => (
+      {[["all","Todas"],["done",`✅ Check-in (${doneCount})`],["pending",`⏳ Pendientes (${pendingCount})`],["active","🟢 Activas"],["inactive","⚫ Inactivas"],["az","A-Z"]].map(([val, lbl]) => (
         <button key={val} onClick={() => setFilter(val)}
           style={{ background: filter===val ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter===val ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "8px 14px", color: filter===val ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", transition: "all 0.15s", flexShrink: 0 }}>
           {lbl}
