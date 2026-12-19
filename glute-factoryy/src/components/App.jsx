@@ -7407,6 +7407,94 @@ const CheckInSummary = ({ checkin, weekNum }) => {
   );
 };
 
+// ─── DailyWeightCard — peso diario opcional (Pol, 2026-12-19) ───────────────
+// Botón pequeño en Reporte para quien quiera registrar el peso cada día.
+// No obligatorio, sin pestaña nueva: se despliega solo si lo pulsa. Guarda en
+// la tabla existente weight_entries (un registro por día; corregir hoy
+// sustituye el de hoy sin duplicar, vía saveWeightEntry).
+const DailyWeightCard = ({ client, db, setDb }) => {
+  const [open, setOpen] = useState(false);
+  const [val, setVal] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState("");
+  const today = localToday();
+  const weights = asArray(db?.weightHistory?.[client.id])
+    .filter(w => w && w.date && isFinite(parseNum(w.weight)))
+    .map(w => ({ ...w, weight: parseNum(w.weight) }))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const todayEntry = weights.find(w => w.date === today);
+  const lastEntry = weights[weights.length - 1];
+
+  const toggle = () => {
+    setSavedMsg("");
+    if (!open) setVal(todayEntry ? String(todayEntry.weight).replace(".", ",") : "");
+    setOpen(o => !o);
+  };
+
+  const save = async () => {
+    if (saving) return;
+    const w = parseNum(val);
+    const wErr = validateWeight(w, { required: true });
+    if (wErr) return alert(wErr);
+    setSaving(true);
+    const res = await saveWeightEntry(client.id, today, w);
+    setSaving(false);
+    if (!res) return alert(sbErr("No se pudo guardar el peso"));
+    const entry = { date: today, weight: w, ...(res[0]?.id ? { _sbId: res[0].id } : {}) };
+    setDb(p => ({ ...p, weightHistory: { ...p.weightHistory, [client.id]: [...(p.weightHistory[client.id] || []).filter(e => e.date !== today), entry].sort((a, b) => (a.date || "").localeCompare(b.date || "")) } }));
+    setSavedMsg(todayEntry ? "Peso de hoy corregido ✓" : "Peso de hoy guardado ✓");
+  };
+
+  return (
+    <Card style={{ marginBottom: 16, padding: "14px 16px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: t.text }}>⚖️ Peso diario <span style={{ color: t.textDim, fontWeight: 600 }}>(opcional)</span></div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>
+            {todayEntry
+              ? `Hoy: ${String(todayEntry.weight).replace(".", ",")} kg`
+              : lastEntry
+                ? `Último: ${String(lastEntry.weight).replace(".", ",")} kg · ${fmtDateShort(lastEntry.date)}`
+                : "Solo si quieres llevarlo al dedillo."}
+          </div>
+        </div>
+        <Btn onClick={toggle} variant="ghost" size="sm" aria-expanded={open}>
+          {open ? "Cerrar" : todayEntry ? "Corregir peso de hoy" : "Registrar peso de hoy"}
+        </Btn>
+      </div>
+
+      {open && (
+        <div style={{ marginTop: 14, animation: "fadeUp 0.2s ease" }}>
+          <div style={{ display: "flex", gap: 10 }}>
+            <input value={val} onChange={e => { setVal(e.target.value); setSavedMsg(""); }} type="text" inputMode="decimal" placeholder="ej: 65,5" aria-label="Tu peso de hoy en kilos"
+              onKeyDown={e => { if (e.key === "Enter") save(); }}
+              style={{ flex: 1, minWidth: 0, background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "12px 14px", color: t.text, fontSize: 16, fontFamily: "inherit", outline: "none" }}/>
+            <Btn onClick={save} disabled={saving} size="sm" style={{ paddingLeft: 18, paddingRight: 18 }}>
+              {saving ? "Guardando…" : "Guardar"}
+            </Btn>
+          </div>
+          {savedMsg && <div style={{ fontSize: 12, color: t.accent, fontWeight: 700, marginTop: 10 }}>{savedMsg}</div>}
+
+          {weights.length >= 2 && (
+            <div style={{ marginTop: 16 }}><WeightChart data={weights.slice(-14)}/></div>
+          )}
+
+          {weights.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              {[...weights].reverse().slice(0, 7).map((w, i, arr) => (
+                <div key={`${w.date}-${i}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: i < arr.length - 1 ? `1px solid ${t.border}` : "none" }}>
+                  <span style={{ fontSize: 13, color: t.textSub }}>{w.date === today ? "Hoy" : fmtDateShort(w.date)}</span>
+                  <span style={{ fontSize: 15, fontWeight: 800, color: t.text }}>{String(w.weight).replace(".", ",")} <span style={{ fontSize: 11, color: t.textDim, fontWeight: 500 }}>kg</span></span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+};
+
 // ─── CTracking — client tracking tab ─────────────────────────────────────────
 const CTracking = ({ client, db, setDb }) => {
   const thisWeekKey = getCalWeekKey(new Date());
@@ -7527,6 +7615,9 @@ const CTracking = ({ client, db, setDb }) => {
           <Icon n="lightning" s={18}/> Hacer check-in hoy
         </Btn>
       </Card>
+
+      {/* Peso diario opcional (Pol, 2026-12-19): botón pequeño, no obligatorio */}
+      <DailyWeightCard client={client} db={db} setDb={setDb} />
 
       {/* Formulario nuevo de hoy (semana actual automática) */}
       {newForm && (
