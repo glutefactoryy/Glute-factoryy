@@ -2261,17 +2261,24 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
         <div style={{ marginTop: 14 }}>
           {msg && <div style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 10, color: msg.startsWith("✓") ? t.success : t.textSub }}>{msg}</div>}
 
-          {!structuredDays.length && pdfUrl && !structDraft && (
-            <Btn onClick={readPdf} disabled={busy} size="sm" full style={{ marginBottom: 12 }}>
-              {busy ? "Leyendo PDF…" : savedDays.length ? "↻ Volver a leer la rutina del PDF" : "📄 Leer los días y ejercicios de mi PDF"}
-            </Btn>
+          {!readOnly && !structuredDays.length && pdfUrl && !structDraft && (
+            <div style={{ marginBottom: 12 }}>
+              {!savedDays.length && (
+                <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
+                  Tu coach te ha subido la rutina en PDF. Pulsa «Leer rutina» y se crea tu panel por días para apuntar los pesos.
+                </div>
+              )}
+              <Btn onClick={readPdf} disabled={busy} full>
+                {busy ? "Leyendo rutina…" : savedDays.length ? "↻ Volver a leer rutina" : "📄 Leer rutina"}
+              </Btn>
+            </div>
           )}
 
           {!readOnly && !structuredDays.length && !structDraft && (
             <div style={{ marginBottom: 12 }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Btn onClick={() => setPasteOpen(o => !o)} variant="ghost" size="sm" style={{ flex: 1 }}>
-                  📋 Pegar mi rutina
+                  📋 Pegar texto (opcional)
                 </Btn>
                 <label style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 700, color: t.textSub, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 }}>
                   📄 Subir mi PDF
