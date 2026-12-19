@@ -4409,8 +4409,10 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
 
   useEffect(() => { loadCounters(); }, [currentUser.id]);
 
-  // Always check last week — checkins are done on Sundays
-  const relevantWeekKey = getCalWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+  // Semana actual Lun-Dom (Pol, 2026-12-19): el filtro ✅ Check-in es
+  // «esta semana» y el check-in ya se puede hacer cualquier día, incluidos
+  // extras con clave «YYYY-WW#…» (hasCheckinForWeek compara la base).
+  const relevantWeekKey = getCalWeekKey(new Date());
 
   const filtered = clients
     .filter(c => {
