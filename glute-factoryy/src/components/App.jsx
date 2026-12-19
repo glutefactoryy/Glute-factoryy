@@ -1710,7 +1710,6 @@ const ClientApp = () => {
 
 const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin, onGoTo, onGoToQuestionnaire, hasQuestionnaire }) => {
   const { subscriptions } = useApp();
-  const weights = asArray(rawWeights).filter(w => w && isFinite(parseNum(w.weight)));
   const notes = asArray(rawNotes);
   // Si hubiera varias activas, la más reciente (renovación/pago más tardío)
   const mySub = asArray(subscriptions)
@@ -1719,9 +1718,6 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
       .localeCompare(String(a.next_renewal_date || a.last_payment_date || a.updated_at || "")))[0];
   const subStatus = getSubStatus(mySub);
   const fmtD = fmtDateEs;
-  const lastW = weights.slice(-1)[0];
-  const prevW = weights.slice(-2,-1)[0];
-  const diff  = lastW && prevW ? (parseNum(lastW.weight) - parseNum(prevW.weight)).toFixed(1) : null;
   const startMs = isValidDateStr(client.startDate) ? new Date(client.startDate + "T00:00:00").getTime() : NaN;
   const weeks = isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 86400000 / 7)) : 0;
   const lastNote = notes[0];
@@ -1787,23 +1783,8 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
         </div>
       )}
 
-      {/* Resumen compacto: objetivo, peso, semanas y cuota en una sola tarjeta */}
+      {/* Resumen compacto: semanas y cuota en una sola tarjeta */}
       <Card style={{ padding: "6px 16px" }}>
-        {client.goal && (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: `1px solid ${t.border}` }}>
-            <span style={{ color: t.accent, display: "flex", flexShrink: 0 }}><Icon n="target" s={17}/></span>
-            <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Objetivo</span>
-            <span style={{ fontSize: 13, fontWeight: 700, color: t.text, textAlign: "right" }}>{client.goal}</span>
-          </div>
-        )}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: `1px solid ${t.border}` }}>
-          <span style={{ fontSize: 15, flexShrink: 0 }}>⚖️</span>
-          <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Peso actual</span>
-          <span style={{ fontSize: 13, fontWeight: 700, color: t.text, textAlign: "right" }}>
-            {lastW?.weight ?? "—"} kg
-            {diff && parseFloat(diff) !== 0 && <span style={{ fontWeight: 600, color: parseFloat(diff) > 0 ? t.warn : t.accent }}> · {parseFloat(diff) > 0 ? "▲" : "▼"} {Math.abs(diff)}</span>}
-          </span>
-        </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: mySub ? `1px solid ${t.border}` : "none" }}>
           <span style={{ fontSize: 15, flexShrink: 0 }}>🗓️</span>
           <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: t.textSub }}>Semanas</span>
