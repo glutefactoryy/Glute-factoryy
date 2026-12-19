@@ -6880,11 +6880,15 @@ const ReportDetails = ({ checkin }) => {
 // ─── CheckInForm ──────────────────────────────────────────────────────────────
 const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
   const er = existing?.report || {};
-  // Peso de la semana pasada: del check-in anterior más reciente si existe
+  // Peso semana anterior: auto-rellenado con el peso del último check-in de
+  // la clienta (Pol, 2026-12-19), editable en el formulario. Al editar un
+  // check-in existente manda su valor guardado (er.prevWeight, más abajo).
   const prevCheckinWeight = (() => {
     const all = db?.checkins?.[client.id] || {};
-    const prevKeys = Object.keys(all).filter(k => baseWeekKeyOf(k) < baseWeekKeyOf(weekNum) && all[k]?.weight).sort();
-    return prevKeys.length ? all[prevKeys[prevKeys.length - 1]].weight : "";
+    const candidates = Object.entries(all)
+      .filter(([k, c]) => k !== weekNum && c?.weight)
+      .sort((a, b) => String(a[1].savedAt || a[1].report?.date || a[0]).localeCompare(String(b[1].savedAt || b[1].report?.date || b[0])));
+    return candidates.length ? candidates[candidates.length - 1][1].weight : "";
   })();
   const [form, setForm] = useState({
     weight: existing?.weight || "",
@@ -7442,6 +7446,7 @@ const CTracking = ({ client, db, setDb }) => {
   // Sin primer check-in: nada de pendiente/atrasado de semanas anteriores
   const hasFirstCheckin = hasAnyCheckin(checkins);
 
+  const dbWithCheckins = { ...db, checkins: { ...(db?.checkins || {}), [client.id]: checkins } };
   const openNewForm = () => {
     if (newForm) return; // ya abierto: no borrar lo que esté rellenando
     let storageKey = thisWeekKey;
@@ -7497,7 +7502,7 @@ const CTracking = ({ client, db, setDb }) => {
               <div style={{ fontSize: 11, color: t.textSub }}>{getCalWeekRange(new Date())}</div>
             </div>
           </div>
-          <CheckInForm key={newForm.session} client={client} weekNum={newForm.storageKey} db={db} setDb={setDb} onSaved={c => handleSaved(newForm.storageKey, c)}/>
+          <CheckInForm key={newForm.session} client={client} weekNum={newForm.storageKey} db={dbWithCheckins} setDb={setDb} onSaved={c => handleSaved(newForm.storageKey, c)}/>
         </Card>
       )}
 
@@ -7552,7 +7557,7 @@ const CTracking = ({ client, db, setDb }) => {
                         <div style={{ marginBottom: 12 }}>
                           <Btn variant="ghost" size="sm" onClick={() => setEditingWeek(null)}>← Cancelar edición</Btn>
                         </div>
-                        <CheckInForm key={weekKey} client={client} weekNum={weekKey} db={db} setDb={setDb}
+                        <CheckInForm key={weekKey} client={client} weekNum={weekKey} db={dbWithCheckins} setDb={setDb}
                           existing={checkins[weekKey]}
                           onSaved={c => handleSaved(weekKey, c)}/>
                       </>
