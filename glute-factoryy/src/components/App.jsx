@@ -736,13 +736,35 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
   }
 
   if (Array.isArray(notes)) {
-    const cn = {};
+    const cn = {}; const ewl = {}; const rst = {};
     notes.filter(Boolean).forEach(n => {
       if (!n.client_id) return;
+      if (n.type === "exercise_weight") {
+        try {
+          const d = JSON.parse(n.note || "{}");
+          const kg = parseNum(d.weightKg); const reps = parseNum(d.reps);
+          if (d.exercise && isValidDateStr(d.date) && (isFinite(kg) || isFinite(reps))) {
+            if (!ewl[n.client_id]) ewl[n.client_id] = [];
+            ewl[n.client_id].push({ id: n.id, exercise: String(d.exercise),
+              weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null,
+              day: String(d.day || ""), date: d.date });
+          }
+        } catch {}
+        return;
+      }
+      if (n.type === "routine_structure") {
+        try {
+          const d = JSON.parse(n.note || "{}");
+          if (Array.isArray(d.days)) rst[n.client_id] = { id: n.id, days: d.days, source: d.source || "manual", pdfUrl: d.pdfUrl || "" };
+        } catch {}
+        return;
+      }
       if (!cn[n.client_id]) cn[n.client_id] = [];
       cn[n.client_id].push({ date: n.created_at && !isNaN(new Date(n.created_at).getTime()) ? localToday(new Date(n.created_at)) : "", note: n.note, type: n.type || "general", _sbId: n.id });
     });
     next.coachNotes = cn;
+    next.exerciseWeightLog = ewl;
+    next.routineStructure = rst;
   }
 
   if (Array.isArray(clientData)) {
@@ -887,6 +909,8 @@ const INITIAL_DB = {
   routines: {},
   diets: {},
   coachNotes: {},
+  exerciseWeightLog: {},
+  routineStructure: {},
   checkins: {},
 };
 
@@ -1658,7 +1682,7 @@ const ClientApp = () => {
 
         <div style={{ padding: "16px 16px 0" }} className="fade-up">
           {tab === "home"     && <CHome     client={client} weights={weights} notes={notes} db={db} onGoToCheckin={() => setTab("tracking")} onGoTo={(id) => setTab(id)} onGoToQuestionnaire={() => setShowQuestionnaire(true)} hasQuestionnaire={hasQuestionnaire !== false} />}
-          {tab === "routine"  && <CRoutine  routine={routine} />}
+          {tab === "routine"  && <CRoutine  routine={routine} client={client} entries={db.exerciseWeightLog?.[client.id] || []} structure={db.routineStructure?.[client.id]} setDb={setDb} />}
           {tab === "diet"     && <CDiet     diet={diet} />}
           {tab === "weight"   && <CWeight   client={client} weights={weights} db={db} setDb={setDb} />}
           {tab === "notes"    && <CNotes    client={client} notes={notes} />}
@@ -1948,8 +1972,376 @@ const RoutineDayDetail = ({ day: rawDay, dayIndex, totalDays, onBack }) => { con
   );
 };
 
+
+// ─── Lectura best-effort del PDF de rutina (en el navegador, sin inventar) ──
+// Extrae el texto de los streams del PDF (FlateDecode con DecompressionStream)
+// y busca cabeceras de día + líneas de ejercicio. Si el texto no es legible o
+// no salen ejercicios claros devuelve null: la estructura se crea a mano.
+const pdfStreamText = async (bytes) => {
+  const latin = new TextDecoder("latin1").decode(bytes);
+  const chunks = [];
+  const re = /stream\r?\n/g;
+  let m;
+  while ((m = re.exec(latin)) !== null) {
+    const start = m.index + m[0].length;
+    const end = latin.indexOf("endstream", start);
+    if (end < 0) break;
+    let raw = bytes.slice(start, end);
+    while (raw.length && (raw[raw.length - 1] === 10 || raw[raw.length - 1] === 13)) raw = raw.slice(0, -1);
+    let text = null;
+    for (const fmt of ["deflate", "deflate-raw"]) {
+      try {
+        const ds = new DecompressionStream(fmt);
+        const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+        text = new TextDecoder("latin1").decode(buf);
+        break;
+      } catch {}
+    }
+    if (!text) text = new TextDecoder("latin1").decode(raw);
+    if (/Tj|TJ/.test(text)) chunks.push(text);
+    re.lastIndex = end + 9;
+  }
+  const lines = [];
+  const unescapePdf = s => s.replace(/\\([nrtbf()\\])/g, (_, c) => ({ n: "\n", r: "", t: " ", b: "", f: "", "(": "(", ")": ")", "\\": "\\" }[c]))
+    .replace(/\\([0-7]{1,3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+  for (const chunk of chunks) {
+    const tok = /\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")|\[(?:[^\]])*\]\s*TJ|T\*|[-0-9.]+\s+[-0-9.]+\s+Td/g;
+    let t2;
+    while ((t2 = tok.exec(chunk)) !== null) {
+      const s = t2[0];
+      if (s === "T*" || /Td$/.test(s)) { lines.push("\n"); continue; }
+      const parts = [...s.matchAll(/\((?:\\.|[^\\()])*\)/g)].map(x => unescapePdf(x[0].slice(1, -1)));
+      if (parts.length) lines.push(parts.join(""), "\n");
+    }
+  }
+  return lines.join("");
+};
+
+const parseRoutineText = (text) => {
+  if (!text) return null;
+  const clean = text.replace(/\u0000/g, "");
+  const letters = (clean.match(/[a-záéíóúñü]/gi) || []).length;
+  if (letters < 40 || letters / Math.max(clean.length, 1) < 0.35) return null;
+  const junk = /^(rutina|semana|descanso|series|repeticiones|reps|p[áa]gina|glutefactory|nombre|fecha|ejercicio|rir|notas?|coach|entrenamiento|plan)\b/i;
+  const dayRe = /^(d[íi]a\s*\d+|entreno\s*\d+|sesi[óo]n\s*\d+|pierna|gl[úu]teo|tren\s+(superior|inferior)|torso|espalda|pecho|hombro|brazo|full\s*body|cuerpo\s+completo|push|pull|legs?)\b/i;
+  const days = [];
+  let cur = null;
+  for (const rawLine of clean.split(/\n+/)) {
+    let line = rawLine.replace(/\s+/g, " ").trim();
+    if (line.length < 3 || line.length > 70) continue;
+    if (!/[a-záéíóúñü]{3,}/i.test(line)) continue;
+    line = line.replace(/^[\d]+[.)\-–]\s*/, "").replace(/^[•\-–*]\s*/, "").trim();
+    if (dayRe.test(line) && line.length <= 45 && !/\d+\s*[x×]\s*\d+/.test(line)) {
+      cur = { name: line.replace(/[:\-–]+$/, "").trim(), exercises: [] };
+      days.push(cur);
+      continue;
+    }
+    if (junk.test(line)) continue;
+    const ex = line
+      .replace(/\b\d+\s*series?\b.*$/i, "")
+      .replace(/\b\d+\s*[x×]\s*\d+.*$/i, "")
+      .replace(/\b\d+\s*(reps?|repeticiones)\b.*$/i, "")
+      .replace(/[\d.,]+\s*kg\b.*$/i, "")
+      .replace(/[:\-–]+$/, "").trim();
+    if (ex.length < 3 || ex.length > 55 || !/[a-záéíóúñü]{3,}/i.test(ex)) continue;
+    if (!cur) { cur = { name: "Día 1", exercises: [] }; days.push(cur); }
+    if (!cur.exercises.some(e => e.toLowerCase() === ex.toLowerCase())) cur.exercises.push(ex);
+  }
+  const valid = days.filter(d => d.exercises.length > 0);
+  const total = valid.reduce((n, d) => n + d.exercises.length, 0);
+  return total >= 2 ? valid : null;
+};
+
+const extractRoutineFromPdf = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("fetch");
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  return parseRoutineText(await pdfStreamText(bytes));
+};
+
+// ─── RoutineWeightLog — panel por día + registro de pesos/reps ──────────────
+// Días: rutina estructurada si existe; si no, estructura guardada
+// (coach_notes type="routine_structure", leída del PDF o creada a mano).
+// Registros: coach_notes type="exercise_weight" (note = JSON con
+// exercise, weightKg, reps, day, date). Clienta crea/edita/borra registros;
+// admin los ve en la ficha. La estructura de días es editable por ambas.
+const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, setDb, readOnly = false }) => {
+  const entries = [...asArray(rawEntries)].filter(Boolean)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.id).localeCompare(String(a.id)));
+  const structuredDays = asArray(routine?.days).filter(Boolean)
+    .map(d => ({ name: d.name || "Día", exercises: asArray(d.exercises).filter(Boolean).map(e => String(e.name || "").trim()).filter(Boolean) }))
+    .filter(d => d.exercises.length > 0);
+  const savedDays = asArray(structure?.days).filter(Boolean)
+    .map(d => ({ name: String(d.name || "Día"), exercises: asArray(d.exercises).map(e => String(e || "").trim()).filter(Boolean) }));
+  const days = structuredDays.length ? structuredDays : savedDays;
+  const pdfUrl = safeHttpsUrl(routine?.pdf_url);
+
+  const [open, setOpen] = useState(readOnly);
+  const [dayIdx, setDayIdx] = useState(0);
+  const [date, setDate] = useState(localToday());
+  const [inputs, setInputs] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState(null); // entry en edición (historial)
+  const [editForm, setEditForm] = useState({ exercise: "", weight: "", reps: "", date: localToday(), day: "" });
+  const [structDraft, setStructDraft] = useState(null); // null = no editando estructura
+
+  const inputStyle = { background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 11px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", minWidth: 0 };
+  const curDay = days[Math.min(dayIdx, Math.max(days.length - 1, 0))];
+  const lastFor = (dayName, exercise) => entries.find(e => e.exercise === exercise && (e.day || "") === (dayName || ""))
+    || entries.find(e => e.exercise === exercise);
+
+  const setEntriesDb = next => setDb(p => ({ ...p, exerciseWeightLog: { ...(p.exerciseWeightLog || {}), [client.id]: next } }));
+  const saveEntry = async (data, editingId = null) => {
+    const payload = { client_id: client.id, note: JSON.stringify(data), type: "exercise_weight" };
+    const res = editingId
+      ? await sb.patch("coach_notes", `id=eq.${encodeURIComponent(editingId)}&client_id=eq.${encodeURIComponent(client.id)}&type=eq.exercise_weight`, payload)
+      : await sb.insert("coach_notes", payload);
+    if (!res || !res[0]?.id) return null;
+    return { id: res[0].id, ...data };
+  };
+
+  const saveExercise = async (exercise) => {
+    const key = `${curDay.name}|${exercise}`;
+    const inp = inputs[key] || {};
+    const kg = parseNum(inp.weight);
+    const reps = parseNum(inp.reps);
+    if ((!isFinite(kg) || kg <= 0) && (!isFinite(reps) || reps <= 0)) { setMsg("Pon peso o repeticiones."); return; }
+    if (!isValidDateStr(date)) { setMsg("Fecha no válida."); return; }
+    setBusy(true); setMsg("");
+    const entry = await saveEntry({ exercise, weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null, day: curDay.name, date });
+    setBusy(false);
+    if (!entry) { setMsg(sbErr("No se pudo guardar. Inténtalo de nuevo.")); return; }
+    setEntriesDb([entry, ...entries]);
+    setInputs(p => ({ ...p, [key]: {} }));
+    setMsg(`✓ ${exercise} guardado`);
+  };
+
+  const saveEdit = async () => {
+    const kg = parseNum(editForm.weight); const reps = parseNum(editForm.reps);
+    if (!editForm.exercise.trim() || !isValidDateStr(editForm.date)) { setMsg("Revisa ejercicio y fecha."); return; }
+    setBusy(true); setMsg("");
+    const entry = await saveEntry({ exercise: editForm.exercise.trim(), weightKg: isFinite(kg) ? kg : null, reps: isFinite(reps) ? reps : null, day: editForm.day || "", date: editForm.date }, editing);
+    setBusy(false);
+    if (!entry) { setMsg(sbErr("No se pudo guardar.")); return; }
+    setEntriesDb(entries.map(e => e.id === editing ? entry : e));
+    setEditing(null); setMsg("✓ Cambios guardados");
+  };
+
+  const removeEntry = async e => {
+    if (!confirm(`¿Borrar ${e.exercise} del ${fmtDateShort(e.date)}?`)) return;
+    setBusy(true);
+    const ok = await sbRemoveWhere("coach_notes",
+      `id=eq.${encodeURIComponent(e.id)}&client_id=eq.${encodeURIComponent(client.id)}&type=eq.exercise_weight`);
+    setBusy(false);
+    if (!ok) { setMsg(sbErr("No se pudo borrar.")); return; }
+    if (editing === e.id) setEditing(null);
+    setEntriesDb(entries.filter(x => x.id !== e.id));
+  };
+
+  const saveStructure = async (newDays, source) => {
+    const data = { days: newDays, source, pdfUrl: pdfUrl || "" };
+    const payload = { client_id: client.id, note: JSON.stringify(data), type: "routine_structure" };
+    const res = structure?.id
+      ? await sb.patch("coach_notes", `id=eq.${encodeURIComponent(structure.id)}&client_id=eq.${encodeURIComponent(client.id)}&type=eq.routine_structure`, payload)
+      : await sb.insert("coach_notes", payload);
+    if (!res || !res[0]?.id) return false;
+    setDb(p => ({ ...p, routineStructure: { ...(p.routineStructure || {}), [client.id]: { id: res[0].id, ...data } } }));
+    return true;
+  };
+
+  const readPdf = async () => {
+    if (!pdfUrl) return;
+    setBusy(true); setMsg("Leyendo tu rutina en PDF…");
+    try {
+      const parsed = await extractRoutineFromPdf(pdfUrl);
+      if (!parsed) {
+        setMsg("No he podido leer los ejercicios del PDF con fiabilidad. Crea los días a mano abajo; no te invento ejercicios.");
+        setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
+        return;
+      }
+      const ok = await saveStructure(parsed, "pdf");
+      setMsg(ok ? "✓ Rutina leída del PDF. Revisa los días y ejercicios; puedes editarlos." : sbErr("Se leyó pero no se pudo guardar."));
+      if (ok) setDayIdx(0);
+    } catch {
+      setMsg("No he podido descargar/leer el PDF. Crea los días a mano abajo.");
+      setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
+    } finally { setBusy(false); }
+  };
+
+  const entryLabel = e => [e.weightKg != null ? `${e.weightKg} kg` : null, e.reps != null ? `${e.reps} reps` : null].filter(Boolean).join(" · ");
+
+  return (
+    <Card style={{ marginTop: 16 }}>
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+        style={{ width: "100%", background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 10, padding: 0 }}>
+        <span style={{ fontSize: 18 }}>📓</span>
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontSize: 14, fontWeight: 800, color: t.text }}>
+            {readOnly ? "Pesos de rutina de la clienta" : "Mis pesos de rutina"}
+          </span>
+          <span style={{ display: "block", fontSize: 11, color: t.textSub, marginTop: 2 }}>
+            {days.length ? `${days.length} día${days.length === 1 ? "" : "s"} de entreno · ${entries.length} registro${entries.length === 1 ? "" : "s"}`
+              : "Apunta el peso y las repeticiones de cada ejercicio"}
+          </span>
+        </span>
+        <span style={{ color: t.textDim, fontSize: 13 }}>{open ? "▲" : "▼"}</span>
+      </button>
+
+      {open && (
+        <div style={{ marginTop: 14 }}>
+          {msg && <div style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 10, color: msg.startsWith("✓") ? t.success : t.textSub }}>{msg}</div>}
+
+          {!structuredDays.length && pdfUrl && !structDraft && (
+            <Btn onClick={readPdf} disabled={busy} size="sm" full style={{ marginBottom: 12 }}>
+              {busy ? "Leyendo PDF…" : savedDays.length ? "↻ Volver a leer la rutina del PDF" : "📄 Leer los días y ejercicios de mi PDF"}
+            </Btn>
+          )}
+
+          {days.length > 0 && !structDraft && (
+            <>
+              <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 10, scrollbarWidth: "none" }}>
+                {days.map((d, i) => (
+                  <button key={i} type="button" onClick={() => setDayIdx(i)}
+                    style={{ background: i === dayIdx ? t.accentAlpha : t.bgElevated, border: `1.5px solid ${i === dayIdx ? "rgba(229,140,196,0.35)" : t.border}`, borderRadius: 10, padding: "8px 13px", color: i === dayIdx ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit", flexShrink: 0 }}>
+                    {d.name}
+                  </button>
+                ))}
+              </div>
+              {!readOnly && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+                  <span style={{ fontSize: 11, color: t.textSub, fontWeight: 700 }}>FECHA</span>
+                  <input aria-label="Fecha de los registros" type="date" value={date} onChange={e => setDate(e.target.value)} style={{ ...inputStyle, flex: 1 }} />
+                </div>
+              )}
+              {curDay && curDay.exercises.map(exercise => {
+                const key = `${curDay.name}|${exercise}`;
+                const inp = inputs[key] || {};
+                const last = lastFor(curDay.name, exercise);
+                return (
+                  <div key={key} style={{ padding: "10px 0", borderTop: `1px solid ${t.border}` }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                      <div style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: t.text }}>{exercise}</div>
+                      {last && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>último: {entryLabel(last)} · {fmtDateShort(last.date)}</div>}
+                    </div>
+                    {!readOnly && (
+                      <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                        <input aria-label={`Peso en ${exercise}`} inputMode="decimal" placeholder="Peso kg" value={inp.weight || ""}
+                          onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, weight: e.target.value } }))} style={{ ...inputStyle, flex: 1 }} />
+                        <input aria-label={`Repeticiones en ${exercise}`} inputMode="numeric" placeholder="Reps" value={inp.reps || ""}
+                          onChange={e => setInputs(p => ({ ...p, [key]: { ...inp, reps: e.target.value } }))} style={{ ...inputStyle, flex: 0.8 }} />
+                        <Btn onClick={() => saveExercise(exercise)} disabled={busy} size="sm">Guardar</Btn>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          )}
+
+          {days.length === 0 && !structDraft && (
+            <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
+              {pdfUrl ? "Pulsa el botón para leer los días de tu PDF, o crea la estructura a mano."
+                : "Aún no hay días de entreno. Crea la estructura a mano para apuntar tus pesos."}
+            </div>
+          )}
+
+          {!structuredDays.length && !structDraft && (
+            <Btn onClick={() => setStructDraft(days.length ? days.map(d => ({ ...d, exercises: [...d.exercises] })) : [{ name: "Día 1", exercises: [] }])}
+              variant="ghost" size="sm" full>
+              ✏️ {days.length ? "Editar días y ejercicios" : "Crear días a mano"}
+            </Btn>
+          )}
+
+          {structDraft && (
+            <div style={{ marginTop: 6 }}>
+              {structDraft.map((d, di) => (
+                <div key={di} style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: 12, marginBottom: 10 }}>
+                  <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                    <input aria-label="Nombre del día" value={d.name} placeholder="Nombre del día"
+                      onChange={e => setStructDraft(p => p.map((x, j) => j === di ? { ...x, name: e.target.value } : x))}
+                      style={{ ...inputStyle, flex: 1, fontWeight: 700 }} />
+                    <button type="button" aria-label="Borrar día" onClick={() => setStructDraft(p => p.filter((_, j) => j !== di))}
+                      style={{ background: t.dangerAlpha, border: "none", borderRadius: 10, minWidth: 40, cursor: "pointer", color: t.danger, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <Icon n="trash" s={14} />
+                    </button>
+                  </div>
+                  {d.exercises.map((ex, ei) => (
+                    <div key={ei} style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                      <input aria-label="Ejercicio" value={ex} placeholder="Ejercicio"
+                        onChange={e => setStructDraft(p => p.map((x, j) => j === di ? { ...x, exercises: x.exercises.map((y, k) => k === ei ? e.target.value : y) } : x))}
+                        style={{ ...inputStyle, flex: 1 }} />
+                      <button type="button" aria-label="Quitar ejercicio" onClick={() => setStructDraft(p => p.map((x, j) => j === di ? { ...x, exercises: x.exercises.filter((_, k) => k !== ei) } : x))}
+                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 36, fontSize: 15 }}>✕</button>
+                    </div>
+                  ))}
+                  <Btn variant="ghost" size="sm" onClick={() => setStructDraft(p => p.map((x, j) => j === di ? { ...x, exercises: [...x.exercises, ""] } : x))}>
+                    ＋ Ejercicio
+                  </Btn>
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Btn variant="ghost" size="sm" onClick={() => setStructDraft(p => [...p, { name: `Día ${p.length + 1}`, exercises: [] }])}>＋ Día</Btn>
+                <Btn size="sm" disabled={busy} onClick={async () => {
+                  const cleanDays = structDraft.map(d => ({ name: d.name.trim() || "Día", exercises: d.exercises.map(e => e.trim()).filter(Boolean) }));
+                  setBusy(true);
+                  const ok = await saveStructure(cleanDays, structure?.source || "manual");
+                  setBusy(false);
+                  if (ok) { setStructDraft(null); setDayIdx(0); setMsg("✓ Días guardados"); }
+                  else setMsg(sbErr("No se pudo guardar la estructura."));
+                }}>{busy ? "Guardando…" : "Guardar días"}</Btn>
+                <Btn variant="ghost" size="sm" onClick={() => setStructDraft(null)}>Cancelar</Btn>
+              </div>
+            </div>
+          )}
+
+          <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", margin: "16px 0 4px" }}>HISTORIAL</div>
+          {entries.length === 0
+            ? <div style={{ fontSize: 13, color: t.textSub }}>Sin registros todavía.</div>
+            : entries.slice(0, 30).map(e => (
+              <div key={e.id} style={{ padding: "9px 0", borderTop: `1px solid ${t.border}` }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.exercise}</div>
+                    <div style={{ fontSize: 11, color: t.textSub }}>{[e.day, fmtDateShort(e.date)].filter(Boolean).join(" · ")}</div>
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, whiteSpace: "nowrap" }}>{entryLabel(e)}</div>
+                  {!readOnly && (
+                    <>
+                      <button type="button" aria-label={`Editar ${e.exercise}`}
+                        onClick={() => { setEditing(e.id); setEditForm({ exercise: e.exercise, weight: e.weightKg ?? "", reps: e.reps ?? "", date: e.date, day: e.day || "" }); }}
+                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, minWidth: 36, minHeight: 36, fontSize: 14 }}>✏️</button>
+                      <button type="button" aria-label={`Borrar ${e.exercise}`} onClick={() => removeEntry(e)} disabled={busy}
+                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <Icon n="trash" s={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+                {editing === e.id && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                    <input aria-label="Ejercicio" value={editForm.exercise} onChange={ev => setEditForm(f => ({ ...f, exercise: ev.target.value }))} style={{ ...inputStyle, width: "100%" }} />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input aria-label="Peso kg" inputMode="decimal" placeholder="Peso kg" value={editForm.weight} onChange={ev => setEditForm(f => ({ ...f, weight: ev.target.value }))} style={{ ...inputStyle, flex: 1 }} />
+                      <input aria-label="Repeticiones" inputMode="numeric" placeholder="Reps" value={editForm.reps} onChange={ev => setEditForm(f => ({ ...f, reps: ev.target.value }))} style={{ ...inputStyle, flex: 0.8 }} />
+                      <input aria-label="Fecha" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} style={{ ...inputStyle, flex: 1.2 }} />
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <Btn onClick={saveEdit} disabled={busy} size="sm" style={{ flex: 1 }}>Guardar cambios</Btn>
+                      <Btn onClick={() => setEditing(null)} variant="ghost" size="sm">Cancelar</Btn>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
+    </Card>
+  );
+};
+
 // ─── CRoutine — client routine view ──────────────────────────────────────────
-const CRoutine = ({ routine }) => {
+const CRoutine = ({ routine, client, entries, structure, setDb }) => {
   const [selectedDay, setSelectedDay] = useState(null);
   useEffect(() => { window.scrollTo(0, 0); }, [selectedDay]);
   const days = asArray(routine?.days).filter(Boolean);
@@ -1971,8 +2363,9 @@ const CRoutine = ({ routine }) => {
   ) : null;
   // Empty state — no routine yet, or routine with no days (PDF-only routine shows just the PDF)
   if (!routine || days.length === 0) {
-    if (pdfCard) return <div>{pdfCard}</div>;
+    if (pdfCard) return <div>{pdfCard}<RoutineWeightLog client={client} entries={entries} routine={routine} structure={structure} setDb={setDb} /></div>;
     return (
+      <div>
       <Card style={{ textAlign: "center", padding: "40px 20px" }}>
         <div style={{ fontSize: 48, marginBottom: 14 }}>💪</div>
         <div style={{ fontSize: 16, fontWeight: 800, color: t.text, marginBottom: 6 }}>Tu rutina está en camino</div>
@@ -1980,6 +2373,8 @@ const CRoutine = ({ routine }) => {
           Tu coach está preparando tu rutina personalizada.<br/>Pronto la tendrás disponible aquí.
         </div>
       </Card>
+      <RoutineWeightLog client={client} entries={entries} routine={routine} structure={structure} setDb={setDb} />
+      </div>
     );
   }
 
@@ -2030,6 +2425,7 @@ const CRoutine = ({ routine }) => {
           </button>
         ))}
       </div>
+      <RoutineWeightLog client={client} entries={entries} routine={routine} structure={structure} setDb={setDb} />
     </div>
   );
 };
@@ -4747,7 +5143,7 @@ const ADetail = ({ client, db, setDb, onDel, initialTab }) => {
       </div>
 
       {tab==="profile"  && <AEditProfile key={client.id} client={client} db={db} setDb={setDb}/>}
-      {tab==="routine"  && <AEditRoutine key={client.id} client={client} routine={db.routines[client.id]} db={db} setDb={setDb}/>}
+      {tab==="routine"  && <div><AEditRoutine key={client.id} client={client} routine={db.routines[client.id]} db={db} setDb={setDb}/><RoutineWeightLog client={client} entries={db.exerciseWeightLog?.[client.id] || []} routine={db.routines[client.id]} structure={db.routineStructure?.[client.id]} setDb={setDb} readOnly /></div>}
       {tab==="diet"     && <AEditDiet key={client.id}    client={client} diet={db.diets[client.id]}       db={db} setDb={setDb}/>}
       {tab==="weight"   && <AWeightTab key={client.id}   client={client} weights={db.weightHistory[client.id]||[]} db={db} setDb={setDb}/>}
       {tab==="notes"    && <ANotesTab key={client.id}    client={client} notes={db.coachNotes[client.id]||[]}     db={db} setDb={setDb}/>}
@@ -5443,52 +5839,6 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
           </div>
         </div>
       )}
-
-      {/* Empty state — show action buttons when routine has no days (NOT in template mode) */}
-      {!templateMode && (!r.days || r.days.length === 0) && (
-        <Card accent style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 14, fontWeight: 800, color: t.text, marginBottom: 4 }}>📋 Empezar una rutina</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>Elige por dónde empezar. Hasta que guardes, la clienta no verá nada.</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {client.gender && (
-              <button onClick={() => loadBaseRoutine(client.gender)} disabled={loadingBase}
-                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ fontSize: 20 }}>{client.gender === "female" ? "♀" : "♂"}</span>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent }}>
-                    Cargar rutina base {client.gender === "female" ? "mujer" : "hombre"}
-                  </div>
-                  <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>
-                    {loadingBase ? "Cargando..." : "Plantilla por defecto del coach para este género"}
-                  </div>
-                </div>
-              </button>
-            )}
-            <button onClick={loadTemplates}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 20 }}>📂</span>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Cargar de plantillas</div>
-                <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Elegir una plantilla guardada anteriormente</div>
-              </div>
-            </button>
-            <button onClick={addDay}
-              style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 20 }}>✏️</span>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Crear desde cero</div>
-                <div style={{ fontSize: 11, color: t.textSub, marginTop: 2 }}>Empezar con un día vacío y construir manualmente</div>
-              </div>
-            </button>
-          </div>
-          {!client.gender && (
-            <div style={{ marginTop: 12, fontSize: 11, color: t.textDim, fontStyle: "italic" }}>
-              💡 Define el género de la clienta en su perfil para poder cargar la rutina base.
-            </div>
-          )}
-        </Card>
-      )}
-
 
       {/* Rutina en PDF */}
       {!templateMode && (
