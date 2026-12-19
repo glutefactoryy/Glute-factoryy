@@ -160,6 +160,24 @@ const requestDriveFolder = async ({ clientId = "", email = "" } = {}) => {
     return { ok: false, notConfigured: false };
   }
 };
+
+// Botón «Descargar reporte» (Pol, 2026-12-19): pide a /api/save-report-drive
+// que genere el PDF del check-in y lo guarde en Drive CLIENTAS/<CLIENTA>/REPORTES.
+const requestSaveReportDrive = async ({ clientId, weekNumber }) => {
+  try {
+    const r = await fetchWithTimeout("/api/save-report-drive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId, weekNumber, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
+    }, 60000);
+    const data = await r.json().catch(() => null);
+    if (r.ok && data?.ok === true) return data;
+    if (data?.notConfigured || [501, 503].includes(r.status)) return { ok: false, notConfigured: true };
+    return { ok: false, notConfigured: false };
+  } catch {
+    return { ok: false, notConfigured: false };
+  }
+};
 // Nombre normalizado para detectar duplicados (sin acentos/mayúsculas/espacios extra)
 const normName = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/\s+/g, " ");
 // Copia sin los campos de PDF (plantillas: nunca heredan el PDF de la clienta)
@@ -433,9 +451,24 @@ const notifyAllAdmins = async (exceptId, type, title, body, linkType = null, lin
 
 // ─── Global error logger ──────────────────────────────────────────────────────
 // Writes errors to Supabase and notifies all admins
+// Ruido genérico de Safari (Pol, 2026-12-19): «Script error.» sin archivo,
+// línea ni stack no dice nada accionable; no se registra ni se notifica.
+// Solo ese caso exacto sin detalle: cualquier error con stack o contexto
+// útil se sigue registrando y notificando igual que antes.
+const isGenericScriptErrorNoise = (errorMessage, context = "", errorStack = "") => {
+  const msg = String(errorMessage ?? "").trim().toLowerCase();
+  if (msg !== "script error." && msg !== "script error") return false;
+  if (String(errorStack ?? "").trim()) return false;
+  const ctx = String(context ?? "").trim().toLowerCase();
+  return ctx === "" || ctx === ":" || ctx === ":0" || ctx === ":undefined"
+    || ctx === "undefined" || ctx === "undefined:0" || ctx === "undefined:undefined";
+};
+const isGenericScriptErrorRow = (row) =>
+  isGenericScriptErrorNoise(row?.error_message, row?.context, row?.error_stack);
 let _lastErrorKey = "";
 let _lastErrorTs = 0;
 const logError = async (errorType, errorMessage, context = "", errorStack = "") => {
+  if (isGenericScriptErrorNoise(errorMessage, context, errorStack)) return;
   try {
     // Dedup: same error within 5s is ignored
     const key = `${errorType}:${String(errorMessage ?? "").slice(0, 80)}`;
@@ -2407,7 +2440,9 @@ const AdminErrors = ({ onBack }) => {
     const rows = await sb.select("error_logs", `?order=created_at.desc&limit=200${filter}`);
     if (!Array.isArray(rows)) { setLoadError(true); setLoading(false); return; }
     setLoadError(false);
-    setErrors(rows);
+    // Filas legacy «Script error.» sin detalle: fuera de la vista (pendientes
+    // y Todos) sin borrarlas de BD (Pol, 2026-12-19).
+    setErrors(rows.filter(e => !isGenericScriptErrorRow(e)));
     setLoading(false);
   };
 
@@ -4417,10 +4452,11 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
   const loadCounters = async () => {
     let failed = false;
     const [errRows, reqRows] = await Promise.all([
-      sb.selectAll("error_logs", "?resolved=eq.false&select=id"),
+      sb.selectAll("error_logs", "?resolved=eq.false&select=id,error_message,context,error_stack"),
       sb.selectAll("access_requests", "?status=eq.pending&select=id"),
     ]);
-    if (Array.isArray(errRows)) setErrorCount(errRows.length); else failed = true;
+    // El badge no cuenta el ruido legacy «Script error.» sin detalle.
+    if (Array.isArray(errRows)) setErrorCount(errRows.filter(e => !isGenericScriptErrorRow(e)).length); else failed = true;
     if (Array.isArray(reqRows)) setPendingRequests(reqRows.length); else failed = true;
     setCountersError(failed);
   };
@@ -7366,6 +7402,14 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
 
 // ─── CheckInSummary (read-only) ───────────────────────────────────────────────
 const CheckInSummary = ({ checkin, weekNum }) => {
+  const handleSaveReport = async (weekNum) => {
+    if (savingReportWeek) return;
+    setSavingReportWeek(weekNum);
+    const res = await requestSaveReportDrive({ clientId: client.id, weekNumber: weekNum });
+    setSavingReportWeek(null);
+    if (res.ok) setSavedReports(prev => ({ ...prev, [weekNum]: res }));
+    else alert(res.notConfigured ? "Drive no está conectado en el servidor. No se ha guardado el reporte." : "No se pudo guardar el reporte en Drive. Inténtalo de nuevo.");
+  };
   const cc = v => !isFinite(parseNum(v)) ? t.textDim : v >= 80 ? t.accent : v >= 50 ? t.warn : t.danger;
   const handleDelete = async (weekNum, ci) => {
     if (deletingWeek) return;
@@ -7765,6 +7809,8 @@ const CTracking = ({ client, db, setDb }) => {
 const ATrackingTab = ({ client, onlyWeekKey }) => {
   const { db, setDb, loadFromSupabase, syncing } = useApp();
   const [deletingWeek, setDeletingWeek] = useState(null);
+  const [savingReportWeek, setSavingReportWeek] = useState(null);
+  const [savedReports, setSavedReports] = useState({});
   const clientCheckins = (db.checkins || {})[client.id] || {};
   const completedAll = Object.entries(clientCheckins).filter(([, c]) => c).sort((a, b) => a[0].localeCompare(b[0]));
   // Assign sequential numbers by submission order
@@ -7874,11 +7920,20 @@ const ATrackingTab = ({ client, onlyWeekKey }) => {
             </div>
           )}
 
-          <div style={{ marginTop: 14 }}>
+          <div style={{ marginTop: 14, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <Btn size="sm" disabled={savingReportWeek === weekNum} onClick={() => handleSaveReport(weekNum)}>
+              {savingReportWeek === weekNum ? "Guardando en Drive…" : "⬇️ Descargar reporte"}
+            </Btn>
             <Btn variant="danger" size="sm" disabled={deletingWeek === weekNum} onClick={() => handleDelete(weekNum, ci)}>
               {deletingWeek === weekNum ? "Eliminando…" : "🗑️ Eliminar check-in"}
             </Btn>
           </div>
+          {savedReports[weekNum] && (
+            <div style={{ marginTop: 10, fontSize: 13, color: t.text, lineHeight: 1.5 }}>
+              ✅ Reporte guardado en Drive, en la carpeta REPORTES de {client.name}.{" "}
+              <a href={savedReports[weekNum].fileUrl} target="_blank" rel="noreferrer" style={{ color: t.accent, fontWeight: 800 }}>Abrir reporte ↗</a>
+            </div>
+          )}
         </Card>
         );
       })}
