@@ -323,6 +323,18 @@ const sbRemoveWhere = async (table, query, { allowZero = false } = {}) => {
   } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return false; }
 };
 
+// Elimina un check-in: primero el registro; si se borra, sus fotos en Storage.
+// Devuelve { ok, photosOk }. Si el registro no se borra, no toca las fotos.
+const deleteCheckinRecord = async (clientId, weekKey, checkin) => {
+  if (!clientId || !weekKey) return { ok: false, photosOk: false };
+  const ok = await sbRemoveWhere("checkins",
+    `client_id=eq.${encodeURIComponent(clientId)}&week_number=eq.${encodeURIComponent(weekKey)}`);
+  if (!ok) return { ok: false, photosOk: false };
+  const urls = [...new Set([checkin?.photoFront, checkin?.photoSide, checkin?.photoBack, checkin?.photo].filter(Boolean))];
+  const results = await Promise.all(urls.map(u => deleteStorageUrl(u)));
+  return { ok: true, photosOk: results.every(Boolean) };
+};
+
 // Patch con filtro PostgREST libre; allowZero = que no haya filas no es error
 // (p. ej. desvincular notificaciones/solicitudes de una clienta que no tiene)
 const sbPatchWhere = async (table, query, data, { allowZero = false } = {}) => {
@@ -7310,6 +7322,19 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
 // ─── CheckInSummary (read-only) ───────────────────────────────────────────────
 const CheckInSummary = ({ checkin, weekNum }) => {
   const cc = v => !isFinite(parseNum(v)) ? t.textDim : v >= 80 ? t.accent : v >= 50 ? t.warn : t.danger;
+  const handleDelete = async (weekNum, ci) => {
+    if (deletingWeek) return;
+    if (!confirm(`¿Eliminar este check-in de ${client.name}? Se borrará el registro y sus fotos. No se puede deshacer.`)) return;
+    setDeletingWeek(weekNum);
+    const { ok, photosOk } = await deleteCheckinRecord(client.id, weekNum, ci);
+    setDeletingWeek(null);
+    if (!ok) return alert(sbErr("No se pudo eliminar el check-in. Inténtalo de nuevo."));
+    setDb(prev => {
+      const { [weekNum]: _gone, ...rest } = (prev.checkins?.[client.id] || {});
+      return { ...prev, checkins: { ...(prev.checkins || {}), [client.id]: rest } };
+    });
+    if (!photosOk) alert("Check-in eliminado, pero alguna foto no se pudo borrar del almacenamiento.");
+  };
   return (
     <div>
       {/* Compliance grid */}
@@ -7385,7 +7410,6 @@ const CheckInSummary = ({ checkin, weekNum }) => {
 // ─── CTracking — client tracking tab ─────────────────────────────────────────
 const CTracking = ({ client, db, setDb }) => {
   const thisWeekKey = getCalWeekKey(new Date());
-  const lastWeekKey = getCalWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
 
   const [checkins, setCheckins] = useState({});
   // Formulario nuevo de hoy: { storageKey, session } | null. storageKey es la
@@ -7397,6 +7421,7 @@ const CTracking = ({ client, db, setDb }) => {
   const [editingWeek, setEditingWeek] = useState(null);
   const [showAll, setShowAll] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [deletingWeek, setDeletingWeek] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -7426,6 +7451,23 @@ const CTracking = ({ client, db, setDb }) => {
     setNewForm(null);
     setEditingWeek(null);
     setOpenWeek(weekKey);
+  };
+
+  const handleDelete = async (weekKey) => {
+    if (deletingWeek) return;
+    if (!confirm("¿Eliminar este check-in? Se borrará el registro y sus fotos. No se puede deshacer.")) return;
+    setDeletingWeek(weekKey);
+    const { ok, photosOk } = await deleteCheckinRecord(client.id, weekKey, checkins[weekKey]);
+    setDeletingWeek(null);
+    if (!ok) return alert(sbErr("No se pudo eliminar el check-in. Inténtalo de nuevo."));
+    setCheckins(prev => { const { [weekKey]: _gone, ...rest } = prev; return rest; });
+    setDb(prev => {
+      const { [weekKey]: _gone, ...rest } = (prev.checkins?.[client.id] || {});
+      return { ...prev, checkins: { ...(prev.checkins || {}), [client.id]: rest } };
+    });
+    if (openWeek === weekKey) setOpenWeek(null);
+    if (editingWeek === weekKey) setEditingWeek(null);
+    if (!photosOk) alert("Check-in eliminado, pero alguna foto no se pudo borrar del almacenamiento.");
   };
 
   if (loading) return (
@@ -7458,12 +7500,9 @@ const CTracking = ({ client, db, setDb }) => {
     setNewForm({ storageKey, session: Date.now() });
   };
 
-  // All weeks with checkins + current/last
-  const allKeys = [...new Set([
-    ...Object.keys(checkins),
-    thisWeekKey,
-    ...(hasFirstCheckin ? [lastWeekKey] : []),
-  ])].sort((a, b) => a.localeCompare(b));
+  // Historial (Pol, 2026-12-19): solo semanas con check-in hecho.
+  // Una semana sin hacer no aparece como pendiente/vacía.
+  const allKeys = Object.keys(checkins).filter(k => !!checkins[k]).sort((a, b) => a.localeCompare(b));
 
   // Assign sequential week numbers based on order of first submission
   const doneKeys = allKeys.filter(k => !!checkins[k]).sort((a, b) => a.localeCompare(b));
@@ -7511,6 +7550,10 @@ const CTracking = ({ client, db, setDb }) => {
         HISTORIAL DE CHECK-INS
       </div>
 
+      {allKeys.length === 0 && (
+        <div style={{ textAlign: "center", padding: "24px 0", color: t.textSub, fontSize: 13 }}>Aún no has hecho ningún check-in.</div>
+      )}
+
       {visibleKeys.map(weekKey => {
         const isOpen = openWeek === weekKey;
         const done = !!checkins[weekKey];
@@ -7546,9 +7589,12 @@ const CTracking = ({ client, db, setDb }) => {
                 {done && editingWeek !== weekKey
                   ? <>
                       <CheckInSummary checkin={checkins[weekKey]} weekNum={weekKey}/>
-                      <div style={{ marginTop: 14 }}>
+                      <div style={{ marginTop: 14, display: "flex", gap: 8, flexWrap: "wrap" }}>
                         <Btn variant="ghost" size="sm" onClick={() => setEditingWeek(weekKey)}>
                           ✏️ Editar check-in
+                        </Btn>
+                        <Btn variant="danger" size="sm" disabled={deletingWeek === weekKey} onClick={() => handleDelete(weekKey)}>
+                          {deletingWeek === weekKey ? "Eliminando…" : "🗑️ Eliminar check-in"}
                         </Btn>
                       </div>
                     </>
@@ -7561,7 +7607,7 @@ const CTracking = ({ client, db, setDb }) => {
                           existing={checkins[weekKey]}
                           onSaved={c => handleSaved(weekKey, c)}/>
                       </>
-                    : <div style={{ textAlign: "center", padding: "20px 0", color: t.textSub, fontSize: 13 }}>No hay check-in para esta semana.</div>
+                    : null
                 }
               </div>
             )}
@@ -7581,7 +7627,8 @@ const CTracking = ({ client, db, setDb }) => {
 
 // ─── ATrackingTab — admin view of check-ins ───────────────────────────────────
 const ATrackingTab = ({ client }) => {
-  const { db, loadFromSupabase, syncing } = useApp();
+  const { db, setDb, loadFromSupabase, syncing } = useApp();
+  const [deletingWeek, setDeletingWeek] = useState(null);
   const clientCheckins = (db.checkins || {})[client.id] || {};
   const completed = Object.entries(clientCheckins).sort((a, b) => a[0].localeCompare(b[0]));
   // Assign sequential numbers by submission order
@@ -7671,6 +7718,12 @@ const ATrackingTab = ({ client }) => {
               <div style={{ fontSize: 13, color: t.text, lineHeight: 1.6 }}>{ci.comment}</div>
             </div>
           )}
+
+          <div style={{ marginTop: 14 }}>
+            <Btn variant="danger" size="sm" disabled={deletingWeek === weekNum} onClick={() => handleDelete(weekNum, ci)}>
+              {deletingWeek === weekNum ? "Eliminando…" : "🗑️ Eliminar check-in"}
+            </Btn>
+          </div>
         </Card>
         );
       })}
