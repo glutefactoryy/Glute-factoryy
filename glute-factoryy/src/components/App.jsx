@@ -47,6 +47,14 @@ const parseNum = v => {
 const asArray = v => (Array.isArray(v) ? v : []);
 // Hasta el primer check-in no cuenta como pendiente/atrasado (usuaria nueva)
 const hasAnyCheckin = checkinsForClient => !!checkinsForClient && Object.values(checkinsForClient).some(Boolean);
+// Varios check-ins en la misma semana (Pol, 2026-12-19): el primero guarda la
+// clave de semana "YYYY-WW" y cada envío extra una clave propia
+// "YYYY-WW#<único>", así ninguno sobrescribe al anterior (índice único
+// client_id+week_number en BD) y cada registro conserva su fecha.
+const baseWeekKeyOf = k => String(k || "").split("#")[0];
+const isExtraCheckinKey = k => String(k || "").includes("#");
+const hasCheckinForWeek = (checkinsForClient, weekKey) =>
+  !!checkinsForClient && Object.keys(checkinsForClient).some(k => checkinsForClient[k] && baseWeekKeyOf(k) === weekKey);
 const initialsOf = name => String(name || "?").trim().split(/\s+/).map(n => n[0] || "").join("").slice(0, 2).toUpperCase() || "?";
 // Solo enlazamos PDFs https (nunca javascript:/data: venidos de la BD)
 const safeHttpsUrl = u => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
@@ -1638,27 +1646,17 @@ const CHome = ({ client, weights: rawWeights, notes: rawNotes, db, onGoToCheckin
   const weeks = isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 86400000 / 7)) : 0;
   const lastNote = notes[0];
 
-  // Reporte según ventana real (sáb-mié): no pedirlo antes de que abra
+  // Check-in cuando quiera (Pol, 2026-12-19): sin ventana sáb-mié; el botón
+  // «Hacer check-in hoy» de Reporte está siempre disponible y se puede
+  // repetir en la misma semana. Sin primer check-in no cuenta pendiente.
   const currentWeekKey = getCalWeekKey(new Date());
-  const lastWeekKey = getCalWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
-  const hasCheckin = !!(db?.checkins?.[client.id]?.[currentWeekKey]);
-  const hasLastCheckin = !!(db?.checkins?.[client.id]?.[lastWeekKey]);
+  const hasCheckin = hasCheckinForWeek(db?.checkins?.[client.id], currentWeekKey);
   const hasFirstCheckin = hasAnyCheckin(db?.checkins?.[client.id]);
-  const thisWin = getCheckinWindow(currentWeekKey);
-  const lastWin = getCheckinWindow(lastWeekKey);
   const reportSub = hasCheckin
-    ? "Reporte de esta semana enviado ✓"
+    ? "Reporte de esta semana enviado ✓ · puedes hacer otro cuando quieras"
     : !hasFirstCheckin
-      ? (thisWin.open
-          ? "Haz tu primer reporte semanal"
-          : `Podrás hacer tu primer reporte a partir del ${fmtCheckinDate(thisWin.openDate)} (sábado)`)
-      : (!hasLastCheckin && lastWin.open)
-      ? `Pendiente el de la semana pasada · cierra el ${fmtCheckinDate(lastWin.closeDate)}`
-      : thisWin.open
-        ? "Pendiente: haz tu reporte de esta semana"
-        : thisWin.status === "before"
-          ? `Podrás hacerlo a partir del ${fmtCheckinDate(thisWin.openDate)} (sábado)`
-          : "La ventana de esta semana ya cerró";
+      ? "Haz tu primer reporte cuando quieras"
+      : "Pendiente: haz tu reporte de esta semana";
 
   const myDiet = db?.diets?.[client.id];
   const myRoutine = db?.routines?.[client.id];
@@ -4404,7 +4402,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
 
   const filtered = clients
     .filter(c => {
-      const hasCheckin = !!(db.checkins?.[c.id]?.[relevantWeekKey]);
+      const hasCheckin = hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey);
       if (filter === "done") return hasCheckin;
       // Sin primer check-in aún no cuenta como pendiente
       if (filter === "pending") return !hasCheckin && hasAnyCheckin(db.checkins?.[c.id]);
@@ -4415,8 +4413,8 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
     .sort((a, b) => {
       if (filter === "az") return String(a.name || "").localeCompare(String(b.name || ""), "es");
       if (filter === "done" || filter === "pending") {
-        const aHas = !!(db.checkins?.[a.id]?.[relevantWeekKey]);
-        const bHas = !!(db.checkins?.[b.id]?.[relevantWeekKey]);
+        const aHas = hasCheckinForWeek(db.checkins?.[a.id], relevantWeekKey);
+        const bHas = hasCheckinForWeek(db.checkins?.[b.id], relevantWeekKey);
         return bHas - aHas;
       }
       return 0;
@@ -4510,13 +4508,14 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
     {filtered.length === 0 && <Empty icon="users" text={filter==="done" ? "Ninguna clienta ha hecho check-in esta semana" : filter==="pending" ? "Todas las clientas han hecho check-in 🎉" : "Sin clientas"}/>}
     {filtered.map(c => {
       const lastW = (db.weightHistory[c.id]||[]).slice(-1)[0];
-      const hasCheckin = !!(db.checkins?.[c.id]?.[relevantWeekKey]);
+      const hasCheckin = hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey);
       // Calculate streak
       const clientCheckins = db.checkins?.[c.id] || {};
       const allDoneKeys = Object.keys(clientCheckins).filter(k => clientCheckins[k]).sort();
       let streak = 0;
       if (allDoneKeys.length) {
-        const mondays = allDoneKeys.map(k => mondayOfWeekKey(k).getTime());
+        // Semanas únicas: un extra de la misma semana no suma racha
+        const mondays = [...new Set(allDoneKeys.map(k => mondayOfWeekKey(k).getTime()))];
         // La racha solo sigue viva si el último check-in es de la semana
         // relevante (la pasada) o de esta; y cuenta semanas CONSECUTIVAS.
         if (mondays[mondays.length - 1] >= mondayOfWeekKey(relevantWeekKey).getTime()) {
@@ -6884,7 +6883,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
   // Peso de la semana pasada: del check-in anterior más reciente si existe
   const prevCheckinWeight = (() => {
     const all = db?.checkins?.[client.id] || {};
-    const prevKeys = Object.keys(all).filter(k => k < weekNum && all[k]?.weight).sort();
+    const prevKeys = Object.keys(all).filter(k => baseWeekKeyOf(k) < baseWeekKeyOf(weekNum) && all[k]?.weight).sort();
     return prevKeys.length ? all[prevKeys[prevKeys.length - 1]].weight : "";
   })();
   const [form, setForm] = useState({
@@ -7385,7 +7384,10 @@ const CTracking = ({ client, db, setDb }) => {
   const lastWeekKey = getCalWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
 
   const [checkins, setCheckins] = useState({});
-  const [selectedWeek, setSelectedWeek] = useState(null); // null = not chosen yet
+  // Formulario nuevo de hoy: { storageKey, session } | null. storageKey es la
+  // clave de esta semana si aún no hay check-in, o una clave extra única si
+  // ya hay uno (segundo check-in de la semana sin sobrescribir el primero).
+  const [newForm, setNewForm] = useState(null);
   const [openWeek, setOpenWeek] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editingWeek, setEditingWeek] = useState(null);
@@ -7417,7 +7419,7 @@ const CTracking = ({ client, db, setDb }) => {
         [client.id]: { ...(p.checkins?.[client.id] || {}), [weekKey]: checkin }
       }
     }));
-    setSelectedWeek(null);
+    setNewForm(null);
     setEditingWeek(null);
     setOpenWeek(weekKey);
   };
@@ -7436,14 +7438,20 @@ const CTracking = ({ client, db, setDb }) => {
     </Card>
   );
 
-  const thisWeekDone = !!checkins[thisWeekKey];
-  const lastWeekDone = !!checkins[lastWeekKey];
+  const thisWeekDone = hasCheckinForWeek(checkins, thisWeekKey);
   // Sin primer check-in: nada de pendiente/atrasado de semanas anteriores
   const hasFirstCheckin = hasAnyCheckin(checkins);
 
-  // Check window state for the current week
-  const thisWeekWin = getCheckinWindow(thisWeekKey);
-  const lastWeekWin = getCheckinWindow(lastWeekKey);
+  const openNewForm = () => {
+    if (newForm) return; // ya abierto: no borrar lo que esté rellenando
+    let storageKey = thisWeekKey;
+    if (checkins[storageKey]) {
+      do { storageKey = `${thisWeekKey}#${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; }
+      while (checkins[storageKey]);
+    }
+    setEditingWeek(null);
+    setNewForm({ storageKey, session: Date.now() });
+  };
 
   // All weeks with checkins + current/last
   const allKeys = [...new Set([
@@ -7461,72 +7469,35 @@ const CTracking = ({ client, db, setDb }) => {
 
   return (
     <div>
-      {/* Window-closed banner — show when nothing to fill */}
-      {!selectedWeek && !editingWeek && !thisWeekDone && !thisWeekWin.open && (!hasFirstCheckin || lastWeekDone || !lastWeekWin.open) && (
-        <Card style={{ marginBottom: 16, background: "rgba(240,160,48,0.08)", border: "1.5px solid rgba(240,160,48,0.25)" }}>
-          <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-            <div style={{ fontSize: 24, flexShrink: 0 }}>⏳</div>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: "#f0a030", marginBottom: 4 }}>
-                {thisWeekWin.status === "before" ? "Aún no toca el check-in" : "Ventana cerrada"}
-              </div>
-              <div style={{ fontSize: 12, color: t.textSub, lineHeight: 1.5 }}>
-                {thisWeekWin.status === "before"
-                  ? `Podrás rellenar ${hasFirstCheckin ? "el check-in de esta semana" : "tu primer check-in"} a partir del ${fmtCheckinDate(thisWeekWin.openDate)} (sábado).${hasFirstCheckin && !lastWeekDone ? " El de la semana pasada ya cerró." : ""}`
-                  : `La ventana del check-in cerró el ${fmtCheckinDate(thisWeekWin.closeDate)}.`}
-              </div>
-            </div>
-          </div>
-        </Card>
-      )}
+      {/* Botón siempre disponible (Pol, 2026-12-19): check-in hoy, semana
+          actual automática, repetible en la misma semana */}
+      <Card accent style={{ marginBottom: 16 }}>
+        <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>
+          {hasFirstCheckin ? "Check-in de esta semana" : "Tu primer check-in"}
+        </div>
+        <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>
+          {getCalWeekRange(new Date())}
+          {thisWeekDone ? " · Ya tienes uno esta semana; puedes hacer otro cuando quieras, se guarda como registro nuevo." : " · Hazlo cuando quieras."}
+        </div>
+        <Btn onClick={openNewForm} full size="lg">
+          <Icon n="lightning" s={18}/> Hacer check-in hoy
+        </Btn>
+      </Card>
 
-      {/* Week selector — show when no week selected and current week not done AND window open */}
-      {!selectedWeek && ((!thisWeekDone && thisWeekWin.open) || (hasFirstCheckin && !lastWeekDone && lastWeekWin.open)) && (
-        <Card accent style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, color: t.text, marginBottom: 4 }}>{hasFirstCheckin ? "¿De qué semana es este check-in?" : "Tu primer check-in"}</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginBottom: 14 }}>{hasFirstCheckin ? "Elige la semana que quieres registrar." : "Rellena tu primer reporte semanal."}</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {!thisWeekDone && thisWeekWin.open && (
-              <button onClick={() => setSelectedWeek(thisWeekKey)}
-                style={{ background: t.accentAlpha, border: `1.5px solid rgba(229,140,196,0.3)`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ fontSize: 20 }}>📅</span>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: t.accent }}>Esta semana</div>
-                  <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>{getCalWeekRange(new Date())}</div>
-                </div>
-              </button>
-            )}
-            {hasFirstCheckin && !lastWeekDone && lastWeekWin.open && (
-              <button onClick={() => setSelectedWeek(lastWeekKey)}
-                style={{ background: t.bgElevated, border: `1.5px solid ${t.border}`, borderRadius: 12, padding: "14px 16px", cursor: "pointer", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ fontSize: 20 }}>📆</span>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: t.text }}>Semana pasada</div>
-                  <div style={{ fontSize: 12, color: t.textSub, marginTop: 2 }}>
-                    {getCalWeekRange(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))}
-                    <span style={{ color: "#f0a030", fontWeight: 600, marginLeft: 4 }}>· cierra {fmtCheckinDate(lastWeekWin.closeDate)}</span>
-                  </div>
-                </div>
-              </button>
-            )}
-          </div>
-        </Card>
-      )}
-
-      {/* Current/selected week form */}
-      {selectedWeek && !checkins[selectedWeek] && (
+      {/* Formulario nuevo de hoy (semana actual automática) */}
+      {newForm && (
         <Card accent style={{ marginBottom: 16 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
-            <button onClick={() => setSelectedWeek(null)}
+            <button onClick={() => setNewForm(null)}
               style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 10px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 12, fontWeight: 700 }}>
-              ← Cambiar
+              ← Cancelar
             </button>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 800, color: t.text }}>Check-in</div>
-              <div style={{ fontSize: 11, color: t.textSub }}>{selectedWeek === thisWeekKey ? getCalWeekRange(new Date()) : getCalWeekRange(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))}</div>
+              <div style={{ fontSize: 13, fontWeight: 800, color: t.text }}>Check-in de hoy</div>
+              <div style={{ fontSize: 11, color: t.textSub }}>{getCalWeekRange(new Date())}</div>
             </div>
           </div>
-          <CheckInForm key={selectedWeek} client={client} weekNum={selectedWeek} db={db} setDb={setDb} onSaved={c => handleSaved(selectedWeek, c)}/>
+          <CheckInForm key={newForm.session} client={client} weekNum={newForm.storageKey} db={db} setDb={setDb} onSaved={c => handleSaved(newForm.storageKey, c)}/>
         </Card>
       )}
 
@@ -7542,7 +7513,9 @@ const CTracking = ({ client, db, setDb }) => {
         const weekDate = mondayOfWeekKey(weekKey);
         const range = getCalWeekRange(weekDate);
         const seqNum = weekNumMap[weekKey];
-        const weekLabel = seqNum ? `Semana ${seqNum} · ${range}` : range;
+        const isExtra = isExtraCheckinKey(weekKey);
+        const extraDate = checkins[weekKey]?.report?.date || (checkins[weekKey]?.savedAt ? localToday(new Date(checkins[weekKey].savedAt)) : "");
+        const weekLabel = isExtra ? `Check-in extra · ${range}` : seqNum ? `Semana ${seqNum} · ${range}` : range;
 
         return (
           <div key={weekKey} style={{ borderRadius: 16, border: `1.5px solid ${isOpen ? "rgba(229,140,196,0.35)" : done ? "rgba(229,140,196,0.18)" : t.border}`, background: t.bgCard, marginBottom: 10, overflow: "hidden" }}>
@@ -7556,6 +7529,7 @@ const CTracking = ({ client, db, setDb }) => {
                   <span style={{ fontSize: 15, fontWeight: 800, color: t.text }}>{weekLabel}</span>
                   {isThisWeek && !done && <Pill color="accent">Esta semana</Pill>}
                   {done && <Pill color="accent">✓ Completada</Pill>}
+                  {isExtra && extraDate && <Pill>{fmtDateEs(extraDate)}</Pill>}
                 </div>
               </div>
               <Icon n="down" s={16} style={{ color: isOpen ? t.accent : t.textDim, transform: isOpen ? "rotate(180deg)" : "none", transition: "transform 0.2s", flexShrink: 0 }}/>
@@ -7630,7 +7604,9 @@ const ATrackingTab = ({ client }) => {
         const seqNum = weekNumMap[weekNum];
         const weekDate = mondayOfWeekKey(weekNum);
         const range = weekNum.includes("-") ? getCalWeekRange(weekDate) : `Semana ${weekNum}`;
-        const title = seqNum ? `Semana ${seqNum}` : range;
+        const title = isExtraCheckinKey(weekNum)
+          ? `Check-in extra${ci.report?.date ? ` · ${fmtDateEs(ci.report.date)}` : ""}`
+          : seqNum ? `Semana ${seqNum}` : range;
         return (
         <Card key={weekNum} style={{ marginBottom: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
