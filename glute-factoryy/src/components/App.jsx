@@ -2021,32 +2021,61 @@ const parseRoutineText = (text) => {
   if (!text) return null;
   const clean = text.replace(/\u0000/g, "");
   const letters = (clean.match(/[a-záéíóúñü]/gi) || []).length;
-  if (letters < 40 || letters / Math.max(clean.length, 1) < 0.35) return null;
-  const junk = /^(rutina|semana|descanso|series|repeticiones|reps|p[áa]gina|glutefactory|nombre|fecha|ejercicio|rir|notas?|coach|entrenamiento|plan)\b/i;
-  const dayRe = /^(d[íi]a\s*\d+|entreno\s*\d+|sesi[óo]n\s*\d+|pierna|gl[úu]teo|tren\s+(superior|inferior)|torso|espalda|pecho|hombro|brazo|full\s*body|cuerpo\s+completo|push|pull|legs?)\b/i;
+  if (letters < 40 || letters / Math.max(clean.length, 1) < 0.3) return null;
+  const junk = /^(rutina|semana|descanso|series|repeticiones|reps|p[áa]gina|glutefactory|bicepsfactory|nombre|fecha|ejercicio|rir|notas?|coach|entrenamiento|plan|cliente|versi[óo]n|sistema de entreno|importante)\b/i;
+  const footer = /plan asesor[íi]a entrenamiento|p[áa]gina\s*\d+/i;
+  const dayHead = /^(?:d[íi]a|entreno|sesi[óo]n)\s*(\d+)\s*[:.\-–]?\s*(.*)$/i;
+  const dayWord = /^(pierna|gl[úu]teo|tren\s+(superior|inferior)|torso|espalda|pecho|hombro|brazo|full\s*body|cuerpo\s+completo|push|pull|legs?|abdominales)\b/i;
+  const rawLines = clean.split(/\n+/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const hasDayHead = rawLines.some(l => dayHead.test(l));
+  const hasDash = rawLines.some(l => /^[-•*]\s*\S/.test(l) || /^[-•*]$/.test(l));
   const days = [];
   let cur = null;
-  for (const rawLine of clean.split(/\n+/)) {
-    let line = rawLine.replace(/\s+/g, " ").trim();
-    if (line.length < 3 || line.length > 70) continue;
-    if (!/[a-záéíóúñü]{3,}/i.test(line)) continue;
-    line = line.replace(/^[\d]+[.)\-–]\s*/, "").replace(/^[•\-–*]\s*/, "").trim();
-    if (dayRe.test(line) && line.length <= 45 && !/\d+\s*[x×]\s*\d+/.test(line)) {
-      cur = { name: line.replace(/[:\-–]+$/, "").trim(), exercises: [] };
-      days.push(cur);
+  let curEx = null;
+  const flushEx = () => {
+    if (cur && curEx) {
+      const ex = curEx.replace(/\s+/g, " ").replace(/[\s.\-–:]+$/, "").trim().slice(0, 220);
+      if (ex.length >= 3 && /[a-záéíóúñü]{3,}/i.test(ex) && !cur.exercises.includes(ex)) cur.exercises.push(ex);
+    }
+    curEx = null;
+  };
+  const startDay = (name) => { flushEx(); cur = { name: name.replace(/[:\-–.]+$/, "").trim() || `Día ${days.length + 1}`, exercises: [] }; days.push(cur); };
+  for (const rawLine of rawLines) {
+    let line = rawLine;
+    if (footer.test(line)) continue;
+    const dh = line.match(dayHead);
+    if (dh && line.length <= 60 && !/\d+\s*[x×]\s*\d+/.test(line)) {
+      startDay(`Día ${dh[1]}${dh[2] ? `: ${dh[2].trim()}` : ""}`);
       continue;
     }
-    if (junk.test(line)) continue;
+    if (!hasDayHead && dayWord.test(line) && line.length <= 45 && !/\d+\s*[x×]\s*\d+/.test(line) && !/^[-•*]/.test(line)) {
+      startDay(line); continue;
+    }
+    // Con cabeceras de día, todo lo anterior al Día 1 es introducción: se ignora.
+    if (hasDayHead && !cur) continue;
+    if (/^[-•*]$/.test(line)) { flushEx(); curEx = ""; continue; }
+    const dash = line.match(/^[-•*]\s+(.+)$/);
+    if (dash) { flushEx(); curEx = dash[1].trim(); if (!cur) startDay("Día 1"); continue; }
+    if (junk.test(line) && curEx === null) continue;
+    if (hasDash && cur) {
+      // Línea de continuación del ejercicio anterior (prescripción envuelta).
+      if (curEx !== null) { curEx = `${curEx} ${line}`.trim(); continue; }
+      continue; // notas sueltas del día sin ejercicio abierto
+    }
+    // Sin guiones: una línea = un ejercicio.
+    line = line.replace(/^[\d]+[.)\-–]\s*/, "").trim();
+    if (line.length < 3 || line.length > 90 || junk.test(line)) continue;
     const ex = line
       .replace(/\b\d+\s*series?\b.*$/i, "")
       .replace(/\b\d+\s*[x×]\s*\d+.*$/i, "")
       .replace(/\b\d+\s*(reps?|repeticiones)\b.*$/i, "")
       .replace(/[\d.,]+\s*kg\b.*$/i, "")
-      .replace(/[:\-–]+$/, "").trim();
-    if (ex.length < 3 || ex.length > 55 || !/[a-záéíóúñü]{3,}/i.test(ex)) continue;
-    if (!cur) { cur = { name: "Día 1", exercises: [] }; days.push(cur); }
+      .replace(/[:\-–.]+$/, "").trim();
+    if (ex.length < 3 || ex.length > 70 || !/[a-záéíóúñü]{3,}/i.test(ex)) continue;
+    if (!cur) startDay("Día 1");
     if (!cur.exercises.some(e => e.toLowerCase() === ex.toLowerCase())) cur.exercises.push(ex);
   }
+  flushEx();
   const valid = days.filter(d => d.exercises.length > 0);
   const total = valid.reduce((n, d) => n + d.exercises.length, 0);
   return total >= 2 ? valid : null;
@@ -2056,6 +2085,11 @@ const extractRoutineFromPdf = async (url) => {
   const r = await fetch(url);
   if (!r.ok) throw new Error("fetch");
   const bytes = new Uint8Array(await r.arrayBuffer());
+  return parseRoutineText(await pdfStreamText(bytes));
+};
+
+const extractRoutineFromPdfFile = async (file) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
   return parseRoutineText(await pdfStreamText(bytes));
 };
 
@@ -2085,6 +2119,8 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
   const [editing, setEditing] = useState(null); // entry en edición (historial)
   const [editForm, setEditForm] = useState({ exercise: "", weight: "", reps: "", date: localToday(), day: "" });
   const [structDraft, setStructDraft] = useState(null); // null = no editando estructura
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
 
   const inputStyle = { background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 11px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", minWidth: 0 };
   const curDay = days[Math.min(dayIdx, Math.max(days.length - 1, 0))];
@@ -2169,6 +2205,39 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     } finally { setBusy(false); }
   };
 
+  const applyParsed = async (parsed, source) => {
+    if (!parsed) {
+      setMsg("No he podido leer días y ejercicios con fiabilidad. Revisa el texto/PDF o crea los días a mano abajo; no te invento ejercicios.");
+      setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
+      return false;
+    }
+    if (days.length && !confirm("Esto sustituirá tu panel de días actual. ¿Seguir?")) return false;
+    const ok = await saveStructure(parsed, source);
+    if (!ok) { setMsg(sbErr("Se leyó pero no se pudo guardar.")); return false; }
+    const total = parsed.reduce((n, d) => n + d.exercises.length, 0);
+    setDayIdx(0); setStructDraft(null);
+    setMsg(`✓ Panel creado: ${parsed.length} días, ${total} ejercicios. Revisa los días; puedes editarlos.`);
+    return true;
+  };
+
+  const createFromPaste = async () => {
+    if (pasteText.trim().length < 40) { setMsg("Pega primero el texto completo de tu rutina."); return; }
+    setBusy(true); setMsg("");
+    const ok = await applyParsed(parseRoutineText(pasteText), "texto");
+    setBusy(false);
+    if (ok) { setPasteOpen(false); setPasteText(""); }
+  };
+
+  const createFromPdfFile = async (file) => {
+    if (!file) return;
+    setBusy(true); setMsg("Leyendo tu PDF…");
+    try {
+      await applyParsed(await extractRoutineFromPdfFile(file), "pdf-subido");
+    } catch {
+      setMsg("No he podido leer ese PDF. Prueba pegando el texto o crea los días a mano.");
+    } finally { setBusy(false); }
+  };
+
   const entryLabel = e => [e.weightKg != null ? `${e.weightKg} kg` : null, e.reps != null ? `${e.reps} reps` : null].filter(Boolean).join(" · ");
 
   return (
@@ -2196,6 +2265,33 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
             <Btn onClick={readPdf} disabled={busy} size="sm" full style={{ marginBottom: 12 }}>
               {busy ? "Leyendo PDF…" : savedDays.length ? "↻ Volver a leer la rutina del PDF" : "📄 Leer los días y ejercicios de mi PDF"}
             </Btn>
+          )}
+
+          {!readOnly && !structuredDays.length && !structDraft && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Btn onClick={() => setPasteOpen(o => !o)} variant="ghost" size="sm" style={{ flex: 1 }}>
+                  📋 Pegar mi rutina
+                </Btn>
+                <label style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 700, color: t.textSub, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 }}>
+                  📄 Subir mi PDF
+                  <input aria-label="Subir mi rutina en PDF" type="file" accept="application/pdf,.pdf" disabled={busy}
+                    style={{ display: "none" }}
+                    onChange={e => { createFromPdfFile(e.target.files?.[0]); e.target.value = ""; }} />
+                </label>
+              </div>
+              {pasteOpen && (
+                <div style={{ marginTop: 10 }}>
+                  <textarea aria-label="Pega aquí tu rutina" value={pasteText} onChange={e => setPasteText(e.target.value)}
+                    placeholder={"Pega aquí tu rutina completa, por ejemplo:\n\nDÍA 1: ESPALDA\n- Jalón al pecho: 3x10-12\n- Remo en polea: 3x12\n\nDÍA 2: PIERNA\n- Sentadilla: 4x8"}
+                    rows={9}
+                    style={{ ...inputStyle, width: "100%", resize: "vertical", lineHeight: 1.5 }} />
+                  <Btn onClick={createFromPaste} disabled={busy} size="sm" full style={{ marginTop: 8 }}>
+                    {busy ? "Creando panel…" : "Crear mi panel por días"}
+                  </Btn>
+                </div>
+              )}
+            </div>
           )}
 
           {days.length > 0 && !structDraft && (
@@ -2241,8 +2337,8 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
 
           {days.length === 0 && !structDraft && (
             <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
-              {pdfUrl ? "Pulsa el botón para leer los días de tu PDF, o crea la estructura a mano."
-                : "Aún no hay días de entreno. Crea la estructura a mano para apuntar tus pesos."}
+              {readOnly ? "Aún no hay días de entreno en su panel."
+                : "Pega tu rutina, sube tu PDF o crea los días a mano para apuntar tus pesos."}
             </div>
           )}
 
