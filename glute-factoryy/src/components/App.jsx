@@ -2088,10 +2088,6 @@ const extractRoutineFromPdf = async (url) => {
   return parseRoutineText(await pdfStreamText(bytes));
 };
 
-const extractRoutineFromPdfFile = async (file) => {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  return parseRoutineText(await pdfStreamText(bytes));
-};
 
 // ─── RoutineWeightLog — panel por día + registro de pesos/reps ──────────────
 // Días: rutina estructurada si existe; si no, estructura guardada
@@ -2119,8 +2115,6 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
   const [editing, setEditing] = useState(null); // entry en edición (historial)
   const [editForm, setEditForm] = useState({ exercise: "", weight: "", reps: "", date: localToday(), day: "" });
   const [structDraft, setStructDraft] = useState(null); // null = no editando estructura
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
 
   const inputStyle = { background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 11px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", minWidth: 0 };
   const curDay = days[Math.min(dayIdx, Math.max(days.length - 1, 0))];
@@ -2196,6 +2190,19 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     return true;
   };
 
+  const deleteStructure = async () => {
+    if (!structure?.id) return;
+    if (!confirm("¿Borrar el panel de rutina leída? Se eliminarán los días y ejercicios del panel. Tus registros de pesos se conservan.")) return;
+    setBusy(true);
+    const ok = await sbRemoveWhere("coach_notes",
+      `id=eq.${encodeURIComponent(structure.id)}&client_id=eq.${encodeURIComponent(client.id)}&type=eq.routine_structure`);
+    setBusy(false);
+    if (!ok) { setMsg(sbErr("No se pudo borrar el panel.")); return; }
+    setDb(p => { const next = { ...(p.routineStructure || {}) }; delete next[client.id]; return { ...p, routineStructure: next }; });
+    setDayIdx(0); setStructDraft(null);
+    setMsg("✓ Panel de rutina borrado. Puedes volver a leer la rutina cuando quieras.");
+  };
+
   const readPdf = async () => {
     if (!pdfUrl) return;
     setBusy(true); setMsg("Leyendo tu rutina en PDF…");
@@ -2212,39 +2219,6 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     } catch {
       setMsg("No he podido descargar/leer el PDF. Crea los días a mano abajo.");
       setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
-    } finally { setBusy(false); }
-  };
-
-  const applyParsed = async (parsed, source) => {
-    if (!parsed) {
-      setMsg("No he podido leer días y ejercicios con fiabilidad. Revisa el texto/PDF o crea los días a mano abajo; no te invento ejercicios.");
-      setStructDraft(days.length ? days : [{ name: "Día 1", exercises: [] }]);
-      return false;
-    }
-    if (days.length && !confirm("Esto sustituirá tu panel de días actual. ¿Seguir?")) return false;
-    const ok = await saveStructure(parsed, source);
-    if (!ok) { setMsg(sbErr("Se leyó pero no se pudo guardar.")); return false; }
-    const total = parsed.reduce((n, d) => n + d.exercises.length, 0);
-    setDayIdx(0); setStructDraft(null);
-    setMsg(`✓ Panel creado: ${parsed.length} días, ${total} ejercicios. Revisa los días; puedes editarlos.`);
-    return true;
-  };
-
-  const createFromPaste = async () => {
-    if (pasteText.trim().length < 40) { setMsg("Pega primero el texto completo de tu rutina."); return; }
-    setBusy(true); setMsg("");
-    const ok = await applyParsed(parseRoutineText(pasteText), "texto");
-    setBusy(false);
-    if (ok) { setPasteOpen(false); setPasteText(""); }
-  };
-
-  const createFromPdfFile = async (file) => {
-    if (!file) return;
-    setBusy(true); setMsg("Leyendo tu PDF…");
-    try {
-      await applyParsed(await extractRoutineFromPdfFile(file), "pdf-subido");
-    } catch {
-      setMsg("No he podido leer ese PDF. Prueba pegando el texto o crea los días a mano.");
     } finally { setBusy(false); }
   };
 
@@ -2271,43 +2245,14 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
         <div style={{ marginTop: 14 }}>
           {msg && <div style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 10, color: msg.startsWith("✓") ? t.success : t.textSub }}>{msg}</div>}
 
-          {!readOnly && !structuredDays.length && pdfUrl && !structDraft && (
+          {!readOnly && !structuredDays.length && pdfUrl && !structDraft && !savedDays.length && (
             <div style={{ marginBottom: 12 }}>
-              {!savedDays.length && (
-                <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
-                  Tu coach te ha subido la rutina en PDF. Pulsa «Leer rutina» y se crea tu panel por días para apuntar los pesos.
-                </div>
-              )}
-              <Btn onClick={readPdf} disabled={busy} full>
-                {busy ? "Leyendo rutina…" : savedDays.length ? "↻ Volver a leer rutina" : "📄 Leer rutina"}
-              </Btn>
-            </div>
-          )}
-
-          {!readOnly && !structuredDays.length && !structDraft && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <Btn onClick={() => setPasteOpen(o => !o)} variant="ghost" size="sm" style={{ flex: 1 }}>
-                  📋 Pegar texto (opcional)
-                </Btn>
-                <label style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 13, fontWeight: 700, color: t.textSub, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 }}>
-                  📄 Subir mi PDF
-                  <input aria-label="Subir mi rutina en PDF" type="file" accept="application/pdf,.pdf" disabled={busy}
-                    style={{ display: "none" }}
-                    onChange={e => { createFromPdfFile(e.target.files?.[0]); e.target.value = ""; }} />
-                </label>
+              <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
+                Tu coach te ha subido la rutina en PDF. Pulsa «Leer rutina» y se crea tu panel por días para apuntar los pesos.
               </div>
-              {pasteOpen && (
-                <div style={{ marginTop: 10 }}>
-                  <textarea aria-label="Pega aquí tu rutina" value={pasteText} onChange={e => setPasteText(e.target.value)}
-                    placeholder={"Pega aquí tu rutina completa, por ejemplo:\n\nDÍA 1: ESPALDA\n- Jalón al pecho: 3x10-12\n- Remo en polea: 3x12\n\nDÍA 2: PIERNA\n- Sentadilla: 4x8"}
-                    rows={9}
-                    style={{ ...inputStyle, width: "100%", resize: "vertical", lineHeight: 1.5 }} />
-                  <Btn onClick={createFromPaste} disabled={busy} size="sm" full style={{ marginTop: 8 }}>
-                    {busy ? "Creando panel…" : "Crear mi panel por días"}
-                  </Btn>
-                </div>
-              )}
+              <Btn onClick={readPdf} disabled={busy} full>
+                {busy ? "Leyendo rutina…" : "📄 Leer rutina"}
+              </Btn>
             </div>
           )}
 
@@ -2355,7 +2300,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
           {days.length === 0 && !structDraft && (
             <div style={{ fontSize: 13, color: t.textSub, lineHeight: 1.5, marginBottom: 10 }}>
               {readOnly ? "Aún no hay días de entreno en su panel."
-                : "Pega tu rutina, sube tu PDF o crea los días a mano para apuntar tus pesos."}
+                : pdfUrl ? "Pulsa «Leer rutina» para crear tu panel por días." : "Tu coach aún no te ha subido la rutina."}
             </div>
           )}
 
@@ -2364,6 +2309,18 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
               variant="ghost" size="sm" full>
               ✏️ {days.length ? "Editar días y ejercicios" : "Crear días a mano"}
             </Btn>
+          )}
+          {!readOnly && savedDays.length > 0 && pdfUrl && !structDraft && (
+            <button type="button" onClick={readPdf} disabled={busy}
+              style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.textDim, padding: "8px 0 0", display: "block", marginLeft: "auto" }}>
+              {busy ? "Leyendo rutina…" : "↻ Volver a leer rutina"}
+            </button>
+          )}
+          {!readOnly && savedDays.length > 0 && structure?.id && !structDraft && (
+            <button type="button" onClick={deleteStructure} disabled={busy}
+              style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.danger, padding: "8px 0 0", display: "block", marginLeft: "auto" }}>
+              🗑️ Borrar panel de rutina
+            </button>
           )}
 
           {structDraft && (
