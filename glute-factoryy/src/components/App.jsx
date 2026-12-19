@@ -55,6 +55,17 @@ const baseWeekKeyOf = k => String(k || "").split("#")[0];
 const isExtraCheckinKey = k => String(k || "").includes("#");
 const hasCheckinForWeek = (checkinsForClient, weekKey) =>
   !!checkinsForClient && Object.keys(checkinsForClient).some(k => checkinsForClient[k] && baseWeekKeyOf(k) === weekKey);
+// Último check-in de una semana (extras «#» incluidos): el de fecha de
+// guardado más reciente; si no hay fecha, manda la clave (extra > base).
+const checkinEntriesForWeek = (checkinsForClient, weekKey) =>
+  Object.entries(checkinsForClient || {})
+    .filter(([k, c]) => c && baseWeekKeyOf(k) === weekKey)
+    .sort((a, b) => String(a[1].savedAt || a[1].report?.date || a[0])
+      .localeCompare(String(b[1].savedAt || b[1].report?.date || b[0])));
+const latestCheckinEntryForWeek = (checkinsForClient, weekKey) => {
+  const entries = checkinEntriesForWeek(checkinsForClient, weekKey);
+  return entries.length ? entries[entries.length - 1] : null;
+};
 const initialsOf = name => String(name || "?").trim().split(/\s+/).map(n => n[0] || "").join("").slice(0, 2).toUpperCase() || "?";
 // Solo enlazamos PDFs https (nunca javascript:/data: venidos de la BD)
 const safeHttpsUrl = u => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
@@ -4210,6 +4221,10 @@ const AdminApp = () => {
   const { db, setDb, logout, syncing, loadFromSupabase, currentUser } = useApp();
   const [view, setView] = useState("list");
   const [selId, setSelId] = useState(null);
+  // Filtro de la lista en el padre: al volver del check-in se conserva
+  // el filtro ✅ Check-in en vez de resetear a «Todas».
+  const [listFilter, setListFilter] = useState("all");
+  const [detailTab, setDetailTab] = useState("profile");
   const [q, setQ] = useState("");
   const [onboarded, setOnboarded] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
@@ -4318,12 +4333,13 @@ const AdminApp = () => {
     if (view === "requests") return "📩 Solicitudes";
     if (view === "paysummary") return "📊 Resumen de pagos";
     if (view === "paysettings") return "💼 Configuración de pagos";
+    if (view === "checkin") return sel ? `✅ Check-in · ${sel.name}` : "✅ Check-in";
     return sel?.name;
   };
 
   // La flecha del encabezado vuelve a la vista padre, no siempre a la lista
   const parentView = {
-    detail: "list", new: "list", requests: "list", payments: "list",
+    detail: "list", checkin: "list", new: "list", requests: "list", payments: "list",
     errors: "list", notifications: "list", settings: "list",
     paysummary: "payments",
     paysettings: "settings", admins: "settings", changelog: "settings",
@@ -4370,12 +4386,15 @@ const AdminApp = () => {
       </div>
 
       <div style={{ padding: "16px 16px 40px" }} className="fade-up">
-        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} onSel={id=>{setSelId(id);setView("detail");}} onNew={()=>setView("new")} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
+        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} filter={listFilter} setFilter={setListFilter} onSel={id=>{setSelId(id);setDetailTab("profile");setView("detail");}} onSelCheckin={id=>{setSelId(id);setView("checkin");}} onNew={()=>setView("new")} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
+        {view === "checkin"   && (sel
+          ? <ACheckinWeekView client={sel} onBack={() => setView("list")} onOpenHistory={() => { setDetailTab("tracking"); setView("detail"); }}/>
+          : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
         {view === "requests"  && <AdminRequests onBack={() => setView("list")} onCreateClient={(req) => { setPrefilledRequest(req); setView("new"); }}/>}
         {view === "payments"  && <AdminPayments onBack={() => setView("list")} db={db} onSelClient={(id) => { setSelId(id); setView("detail"); }} onSummary={() => setView("paysummary")}/>}
         {view === "paysummary" && <AdminPaymentSummary onBack={() => setView("payments")} db={db}/>}
         {view === "detail"    && (sel
-          ? <ADetail client={sel} db={db} setDb={setDb} onDel={()=>del(sel.id)}/>
+          ? <ADetail client={sel} db={db} setDb={setDb} initialTab={detailTab} onDel={()=>del(sel.id)}/>
           : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
         {view === "new"       && <ANewClient db={db} setDb={setDb} prefilled={prefilledRequest} onDone={()=>{ setPrefilledRequest(null); setView("list"); }}/>}
         {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} isSuperAdmin={isSuperAdmin}/>}
@@ -4389,9 +4408,8 @@ const AdminApp = () => {
   );
 };
 
-const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments, onRequests }) => {
+const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, onNew, onDel, onErrors, onPayments, onRequests }) => {
   const { currentUser, subscriptions } = useApp();
-  const [filter, setFilter] = useState("all");
   const [errorCount, setErrorCount] = useState(null); // null = aún no se sabe
   const [pendingRequests, setPendingRequests] = useState(null);
   const [countersError, setCountersError] = useState(false);
@@ -4556,7 +4574,7 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
                               undefined;
 
       return (
-        <Card key={c.id} onClick={() => onSel(c.id)} style={{ padding: "10px 12px", marginBottom: 6, ...(cardBorderLeft ? { borderLeft: cardBorderLeft } : {}) }}>
+        <Card key={c.id} onClick={() => filter === "done" ? onSelCheckin(c.id) : onSel(c.id)} style={{ padding: "10px 12px", marginBottom: 6, ...(cardBorderLeft ? { borderLeft: cardBorderLeft } : {}) }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <div style={{ position: "relative" }}>
               <Av initials={c.avatar} size={38}/>
@@ -4583,6 +4601,11 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
                     🔥 {streak}sem
                   </span>
                 )}
+                {filter === "done" && (
+                  <span style={{ fontSize: 10, fontWeight: 800, color: t.accent }}>
+                    Ver check-in ›
+                  </span>
+                )}
                 {(subStatus.status === "overdue" || subStatus.status === "warning") && (
                   <span style={{ fontSize: 9, fontWeight: 700, color: subStatus.color, background: `${subStatus.color}22`, padding: "1px 5px", borderRadius: 4 }}>
                     💰 {subStatus.label}
@@ -4598,8 +4621,8 @@ const AList = ({ clients, q, setQ, db, onSel, onNew, onDel, onErrors, onPayments
   );
 };
 
-const ADetail = ({ client, db, setDb, onDel }) => {
-  const [tab, setTab] = useState("profile");
+const ADetail = ({ client, db, setDb, onDel, initialTab }) => {
+  const [tab, setTab] = useState(initialTab || "profile");
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState("");
   useEffect(() => { setDriveMsg(""); }, [client.id]);
@@ -4628,7 +4651,7 @@ const ADetail = ({ client, db, setDb, onDel }) => {
     { id: "questionnaire", label: "📋 Cuestionario" },
   ];
   const visibleTabs = baseTabs.filter(t2 => t2.hideForService !== client.service_type);
-  useEffect(() => { setTab("profile"); }, [client.id]);
+  useEffect(() => { setTab(initialTab || "profile"); }, [client.id, initialTab]);
   useEffect(() => { if (!visibleTabs.some(t2 => t2.id === tab)) setTab("profile"); }, [client.service_type]);
 
   return (
@@ -7739,15 +7762,32 @@ const CTracking = ({ client, db, setDb }) => {
 };
 
 // ─── ATrackingTab — admin view of check-ins ───────────────────────────────────
-const ATrackingTab = ({ client }) => {
+const ATrackingTab = ({ client, onlyWeekKey }) => {
   const { db, setDb, loadFromSupabase, syncing } = useApp();
   const [deletingWeek, setDeletingWeek] = useState(null);
   const clientCheckins = (db.checkins || {})[client.id] || {};
-  const completed = Object.entries(clientCheckins).sort((a, b) => a[0].localeCompare(b[0]));
+  const completedAll = Object.entries(clientCheckins).filter(([, c]) => c).sort((a, b) => a[0].localeCompare(b[0]));
   // Assign sequential numbers by submission order
   const weekNumMap = {};
-  completed.forEach(([k], i) => { weekNumMap[k] = i + 1; });
+  completedAll.forEach(([k], i) => { weekNumMap[k] = i + 1; });
+  // Desde el filtro ✅ Check-in (Pol, 2026-12-19) se muestra solo el último
+  // check-in de la semana actual, extras incluidos; en la ficha, todos.
+  const latestEntry = onlyWeekKey ? latestCheckinEntryForWeek(clientCheckins, onlyWeekKey) : null;
+  const completed = onlyWeekKey ? (latestEntry ? [latestEntry] : []) : completedAll;
   const completedDesc = [...completed].reverse();
+  const handleDelete = async (weekNum, ci) => {
+    if (deletingWeek) return;
+    if (!confirm(`¿Eliminar este check-in de ${client.name}? Se borrará el registro y sus fotos. No se puede deshacer.`)) return;
+    setDeletingWeek(weekNum);
+    const { ok, photosOk } = await deleteCheckinRecord(client.id, weekNum, ci);
+    setDeletingWeek(null);
+    if (!ok) return alert(sbErr("No se pudo eliminar el check-in. Inténtalo de nuevo."));
+    setDb(prev => {
+      const { [weekNum]: _gone, ...rest } = (prev.checkins?.[client.id] || {});
+      return { ...prev, checkins: { ...(prev.checkins || {}), [client.id]: rest } };
+    });
+    if (!photosOk) alert("Check-in eliminado, pero alguna foto no se pudo borrar del almacenamiento.");
+  };
   const cc = v => !isFinite(parseNum(v)) ? t.textDim : v >= 80 ? t.accent : v >= 50 ? t.warn : t.danger;
 
   return (
@@ -7755,7 +7795,9 @@ const ATrackingTab = ({ client }) => {
       {/* Header + refresh */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <div style={{ fontSize: 13, color: t.textSub, fontWeight: 600 }}>
-          {completed.length} check-in{completed.length !== 1 ? "s" : ""} completado{completed.length !== 1 ? "s" : ""}
+          {onlyWeekKey
+            ? "Último check-in de esta semana"
+            : `${completed.length} check-in${completed.length !== 1 ? "s" : ""} completado${completed.length !== 1 ? "s" : ""}`}
         </div>
         <button onClick={() => loadFromSupabase()} disabled={syncing} aria-label="Actualizar datos"
           style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 12px", color: syncing ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: syncing ? "default" : "pointer", fontFamily: "inherit", display: "flex", alignItems: "center", gap: 5 }}>
@@ -7763,7 +7805,7 @@ const ATrackingTab = ({ client }) => {
         </button>
       </div>
 
-      {completed.length === 0 && <Empty icon="lightning" text="La clienta aún no ha completado ningún check-in"/>}
+      {completed.length === 0 && <Empty icon="lightning" text={onlyWeekKey ? "Esta clienta no tiene check-in esta semana" : "La clienta aún no ha completado ningún check-in"}/>}
 
       {completedDesc.map(([weekNum, ci]) => {
         const seqNum = weekNumMap[weekNum];
@@ -7840,6 +7882,42 @@ const ATrackingTab = ({ client }) => {
         </Card>
         );
       })}
+    </div>
+  );
+};
+
+// ─── ACheckinWeekView — check-in de esta semana directo desde el filtro ─────
+// Pol (2026-12-19): desde ✅ Check-in, tocar una clienta abre su check-in
+// de esta semana (respuestas y fotos), no su ficha. Volver regresa a la
+// lista con el filtro conservado; el historial completo sigue en la ficha.
+const ACheckinWeekView = ({ client, onBack, onOpenHistory }) => {
+  const { db } = useApp();
+  const weekKey = getCalWeekKey(new Date());
+  const entries = checkinEntriesForWeek((db.checkins || {})[client.id], weekKey);
+  return (
+    <div>
+      <button type="button" onClick={onBack}
+        style={{ background: "none", border: "none", cursor: "pointer", color: t.accent, fontSize: 14, fontWeight: 800, fontFamily: "inherit", padding: "6px 0", marginBottom: 8, minHeight: 40 }}>
+        ← Volver a la lista
+      </button>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 4 }}>
+        <Av initials={client.avatar} size={44}/>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 18, fontWeight: 900, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{client.name}</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>Check-in de esta semana · {getCalWeekRange(mondayOfWeekKey(weekKey))}</div>
+        </div>
+      </div>
+      {entries.length > 1 && (
+        <div style={{ fontSize: 12, color: t.textSub, margin: "8px 0 12px", lineHeight: 1.5 }}>
+          Ha hecho {entries.length} check-ins esta semana; se muestra el último.
+        </div>
+      )}
+      <div style={{ marginTop: 12 }}>
+        <ATrackingTab key={client.id} client={client} onlyWeekKey={weekKey}/>
+      </div>
+      <Btn variant="ghost" onClick={onOpenHistory} style={{ width: "100%", marginTop: 4 }}>
+        Ver historial completo en su ficha
+      </Btn>
     </div>
   );
 };
