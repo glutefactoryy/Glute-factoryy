@@ -2124,8 +2124,18 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
 
   const inputStyle = { background: t.bgInput, border: `1.5px solid ${t.border}`, borderRadius: 10, padding: "10px 11px", color: t.text, fontSize: 14, fontFamily: "inherit", outline: "none", boxSizing: "border-box", minWidth: 0 };
   const curDay = days[Math.min(dayIdx, Math.max(days.length - 1, 0))];
-  const lastFor = (dayName, exercise) => entries.find(e => e.exercise === exercise && (e.day || "") === (dayName || ""))
-    || entries.find(e => e.exercise === exercise);
+  // Lo levantado la semana anterior (lun-dom previo a la semana actual):
+  // solo se muestra si registraron algo esa semana; si no, nada.
+  const prevWeekFor = (dayName, exercise) => {
+    const now = new Date(); now.setHours(0, 0, 0, 0);
+    const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+    const prevMonday = new Date(monday); prevMonday.setDate(monday.getDate() - 7);
+    const from = localToday(prevMonday), to = localToday(new Date(monday.getTime() - 86400000));
+    const inPrevWeek = e => isValidDateStr(e.date) && e.date >= from && e.date <= to;
+    return entries.find(e => e.exercise === exercise && (e.day || "") === (dayName || "") && inPrevWeek(e))
+      || entries.find(e => e.exercise === exercise && inPrevWeek(e))
+      || null;
+  };
 
   const setEntriesDb = next => setDb(p => ({ ...p, exerciseWeightLog: { ...(p.exerciseWeightLog || {}), [client.id]: next } }));
   const saveEntry = async (data, editingId = null) => {
@@ -2320,12 +2330,12 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
               {curDay && curDay.exercises.map(exercise => {
                 const key = `${curDay.name}|${exercise}`;
                 const inp = inputs[key] || {};
-                const last = lastFor(curDay.name, exercise);
+                const prevWeek = prevWeekFor(curDay.name, exercise);
                 return (
                   <div key={key} style={{ padding: "10px 0", borderTop: `1px solid ${t.border}` }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
                       <div style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: t.text }}>{exercise}</div>
-                      {last && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>último: {entryLabel(last)} · {fmtDateShort(last.date)}</div>}
+                      {prevWeek && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>semana anterior: {entryLabel(prevWeek)} · {fmtDateShort(prevWeek.date)}</div>}
                     </div>
                     {!readOnly && (
                       <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
