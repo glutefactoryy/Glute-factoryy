@@ -2218,6 +2218,28 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
       || null;
   };
 
+  // Al empezar un día por segunda vez (p. ej. la semana siguiente), el
+  // peso/reps del último registro anterior de ese ejercicio viene precargado
+  // como predeterminado editable. No precarga si ya hay registro en la fecha
+  // elegida para ese ejercicio, para no duplicarlo al guardar sin tocar nada.
+  const preloadFor = (dayName, exercise) => {
+    if (entries.some(e => e.exercise === exercise && (e.day || "") === (dayName || "") && e.date === date)) return {};
+    const prev = entries.find(e => e.exercise === exercise && (e.day || "") === (dayName || "")
+      && isValidDateStr(e.date) && e.date < date);
+    if (!prev) return {};
+    const sets = asArray(prev.sets).filter(x => x && (x.weightKg != null || x.reps != null));
+    const first = sets[0] || prev;
+    return {
+      weight: first.weightKg ?? "",
+      reps: first.reps ?? "",
+      extraSets: sets.slice(1).map(x => ({ weight: x.weightKg ?? "", reps: x.reps ?? "" })),
+    };
+  };
+  // Valor efectivo: lo que la clienta ha tocado manda; si no ha tocado el
+  // ejercicio, se usa la precarga. Borrar un campo no lo vuelve a rellenar.
+  const effectiveInput = (key, dayName, exercise) =>
+    Object.prototype.hasOwnProperty.call(inputs, key) ? (inputs[key] || {}) : preloadFor(dayName, exercise);
+
   const setEntriesDb = next => setDb(p => ({ ...p, exerciseWeightLog: { ...(p.exerciseWeightLog || {}), [client.id]: next } }));
   const saveEntry = async (data, editingId = null) => {
     const payload = { client_id: client.id, note: JSON.stringify(data), type: "exercise_weight" };
@@ -2233,7 +2255,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     if (!isValidDateStr(date)) { setMsg("Fecha no válida."); return; }
     const filled = curDay.exercises.map(exercise => {
       const key = `${curDay.name}|${exercise}`;
-      const inp = inputs[key] || {};
+      const inp = effectiveInput(key, curDay.name, exercise);
       const sets = [{ weight: inp.weight, reps: inp.reps }, ...asArray(inp.extraSets)].slice(0, 10)
         .map(x => { const kg = parseNum(x?.weight); const reps = parseNum(x?.reps);
           return { weightKg: isFinite(kg) && kg > 0 ? kg : null, reps: isFinite(reps) && reps > 0 ? reps : null }; })
@@ -2463,7 +2485,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
               )}
               {curDay && curDay.exercises.map(exercise => {
                 const key = `${curDay.name}|${exercise}`;
-                const inp = inputs[key] || {};
+                const inp = effectiveInput(key, curDay.name, exercise);
                 const prevWeek = prevWeekFor(curDay.name, exercise);
                 return (
                   <div key={key} style={{ padding: "10px 0", borderTop: `1px solid ${t.border}` }}>
@@ -2482,16 +2504,16 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                         {asArray(inp.extraSets).map((extra, si) => (
                           <div key={si} style={{ display: "flex", gap: 6, marginTop: 6 }}>
                             <input aria-label={`Peso serie ${si + 2} en ${exercise}`} inputMode="decimal" placeholder="Peso kg" value={extra.weight || ""}
-                              onChange={e => setInputs(p => { const cur = p[key] || {}; const extraSets = asArray(cur.extraSets).map((x, j) => j === si ? { ...x, weight: e.target.value } : x); return { ...p, [key]: { ...cur, extraSets } }; })} style={{ ...inputStyle, flex: 1 }} />
+                              onChange={e => setInputs(p => { const cur = Object.prototype.hasOwnProperty.call(p, key) ? (p[key] || {}) : inp; const extraSets = asArray(cur.extraSets).map((x, j) => j === si ? { ...x, weight: e.target.value } : x); return { ...p, [key]: { ...cur, extraSets } }; })} style={{ ...inputStyle, flex: 1 }} />
                             <input aria-label={`Repeticiones serie ${si + 2} en ${exercise}`} inputMode="numeric" placeholder="Reps" value={extra.reps || ""}
-                              onChange={e => setInputs(p => { const cur = p[key] || {}; const extraSets = asArray(cur.extraSets).map((x, j) => j === si ? { ...x, reps: e.target.value } : x); return { ...p, [key]: { ...cur, extraSets } }; })} style={{ ...inputStyle, flex: 0.8 }} />
+                              onChange={e => setInputs(p => { const cur = Object.prototype.hasOwnProperty.call(p, key) ? (p[key] || {}) : inp; const extraSets = asArray(cur.extraSets).map((x, j) => j === si ? { ...x, reps: e.target.value } : x); return { ...p, [key]: { ...cur, extraSets } }; })} style={{ ...inputStyle, flex: 0.8 }} />
                             <button type="button" aria-label={`Quitar serie ${si + 2} de ${exercise}`}
-                              onClick={() => setInputs(p => { const cur = p[key] || {}; return { ...p, [key]: { ...cur, extraSets: asArray(cur.extraSets).filter((_, j) => j !== si) } }; })}
+                              onClick={() => setInputs(p => { const cur = Object.prototype.hasOwnProperty.call(p, key) ? (p[key] || {}) : inp; return { ...p, [key]: { ...cur, extraSets: asArray(cur.extraSets).filter((_, j) => j !== si) } }; })}
                               style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 32, fontSize: 14 }}>✕</button>
                           </div>
                         ))}
                         <div style={{ display: "flex", gap: 14 }}>
-                          <button type="button" onClick={() => setInputs(p => { const cur = p[key] || {}; return { ...p, [key]: { ...cur, extraSets: [...asArray(cur.extraSets), { weight: "", reps: "" }].slice(0, 9) } }; })}
+                          <button type="button" onClick={() => setInputs(p => { const cur = Object.prototype.hasOwnProperty.call(p, key) ? (p[key] || {}) : inp; return { ...p, [key]: { ...cur, extraSets: [...asArray(cur.extraSets), { weight: "", reps: "" }].slice(0, 9) } }; })}
                             style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.textDim, padding: "5px 0 0" }}>
                             ＋ serie
                           </button>
