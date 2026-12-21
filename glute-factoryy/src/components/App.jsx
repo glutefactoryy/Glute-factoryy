@@ -1500,10 +1500,14 @@ const Login = () => {
 
         {/* Solicitar acceso — formulario en la pantalla principal */}
         {!showAccess ? (
+          <>
+          <div style={{ marginTop: 18, textAlign: "center", color: t.textSub, fontSize: 13, fontWeight: 600 }}>¿Aún no tienes acceso?</div>
           <button onClick={() => setShowAccess(true)}
-            style={{ display: "block", width: "100%", marginTop: 14, background: "transparent", border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: "14px", cursor: "pointer", color: t.textSub, fontFamily: "inherit", fontSize: 13, fontWeight: 700, textAlign: "center", boxSizing: "border-box" }}>
+            style={{ display: "block", width: "100%", marginTop: 10, background: "linear-gradient(135deg, rgba(229,140,196,0.22), rgba(229,140,196,0.08))", border: `2px solid ${t.accent}`, borderRadius: 16, padding: "20px 16px", cursor: "pointer", color: t.text, fontFamily: "inherit", fontSize: 17, fontWeight: 800, textAlign: "center", boxSizing: "border-box", boxShadow: "0 0 24px rgba(229,140,196,0.35)", lineHeight: 1.3 }}>
             📩 Solicitar acceso al team GluteFactoryy
+            <span style={{ display: "block", marginTop: 6, fontSize: 13, fontWeight: 600, color: t.accent }}>Pulsa aquí y rellena el formulario</span>
           </button>
+          </>
         ) : (
           <AccessRequestForm onClose={() => setShowAccess(false)} />
         )}
