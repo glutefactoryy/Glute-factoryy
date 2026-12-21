@@ -4896,6 +4896,7 @@ const AdminApp = () => {
   // Filtro de la lista en el padre: al volver del check-in se conserva
   // el filtro ✅ Check-in en vez de resetear a «Todas».
   const [listFilter, setListFilter] = useState("all");
+  const [checkinWeekKey, setCheckinWeekKey] = useState(null);
   const [detailTab, setDetailTab] = useState("profile");
   const [q, setQ] = useState("");
   const [onboarded, setOnboarded] = useState(false);
@@ -5058,9 +5059,9 @@ const AdminApp = () => {
       </div>
 
       <div style={{ padding: "16px 16px 40px" }} className="fade-up">
-        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} filter={listFilter} setFilter={setListFilter} onSel={id=>{setSelId(id);setDetailTab("profile");setView("detail");}} onSelCheckin={id=>{setSelId(id);setView("checkin");}} onNew={()=>setView("new")} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
+        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} filter={listFilter} setFilter={setListFilter} onSel={id=>{setSelId(id);setDetailTab("profile");setView("detail");}} onSelCheckin={(id, weekKey)=>{setSelId(id);setCheckinWeekKey(weekKey || null);setView("checkin");}} onNew={()=>setView("new")} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
         {view === "checkin"   && (sel
-          ? <ACheckinWeekView client={sel} onBack={() => setView("list")} onOpenHistory={() => { setDetailTab("tracking"); setView("detail"); }}/>
+          ? <ACheckinWeekView client={sel} weekKey={checkinWeekKey} onBack={() => setView("list")} onOpenHistory={() => { setDetailTab("tracking"); setView("detail"); }}/>
           : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
         {view === "requests"  && <AdminRequests onBack={() => setView("list")} onCreateClient={(req) => { setPrefilledRequest(req); setView("new"); }}/>}
         {view === "payments"  && <AdminPayments onBack={() => setView("list")} db={db} onSelClient={(id) => { setSelId(id); setView("detail"); }} onSummary={() => setView("paysummary")}/>}
@@ -5104,6 +5105,9 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
   // «esta semana» y el check-in ya se puede hacer cualquier día, incluidos
   // extras con clave «YYYY-WW#…» (hasCheckinForWeek compara la base).
   const relevantWeekKey = getCalWeekKey(new Date());
+  // Semana pasada Lun-Dom (Pol, 2026-12-21): filtro propio junto a ✅/⏳.
+  const lastWeekDate = new Date(); lastWeekDate.setDate(lastWeekDate.getDate() - 7);
+  const lastWeekKey = getCalWeekKey(lastWeekDate);
 
   // Pendientes en admin = TODAS sin check-in esta semana (Pol, 2026-12-19),
   // incluidas las que aún no han hecho el primero (se marcan 🆕 en la lista).
@@ -5111,11 +5115,13 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
   // marca pendiente/atrasada hasta su primer check-in.
   const doneCount = clients.filter(c => hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey)).length;
   const pendingCount = clients.length - doneCount;
+  const lastWeekCount = clients.filter(c => hasCheckinForWeek(db.checkins?.[c.id], lastWeekKey)).length;
 
   const filtered = clients
     .filter(c => {
       const hasCheckin = hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey);
       if (filter === "done") return hasCheckin;
+      if (filter === "lastweek") return hasCheckinForWeek(db.checkins?.[c.id], lastWeekKey);
       if (filter === "pending") return !hasCheckin;
       if (filter === "active") return c.status === "active";
       if (filter === "inactive") return c.status !== "active";
@@ -5123,9 +5129,10 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
     })
     .sort((a, b) => {
       if (filter === "az") return String(a.name || "").localeCompare(String(b.name || ""), "es");
-      if (filter === "done" || filter === "pending") {
-        const aHas = hasCheckinForWeek(db.checkins?.[a.id], relevantWeekKey);
-        const bHas = hasCheckinForWeek(db.checkins?.[b.id], relevantWeekKey);
+      if (filter === "done" || filter === "pending" || filter === "lastweek") {
+        const wk = filter === "lastweek" ? lastWeekKey : relevantWeekKey;
+        const aHas = hasCheckinForWeek(db.checkins?.[a.id], wk);
+        const bHas = hasCheckinForWeek(db.checkins?.[b.id], wk);
         return bHas - aHas;
       }
       return 0;
@@ -5159,7 +5166,7 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
 
     {/* Single filter row */}
     <div style={{ overflowX: "auto", display: "flex", gap: 8, paddingBottom: 2, scrollbarWidth: "none" }}>
-      {[["all","Todas"],["done",`✅ Check-in (${doneCount})`],["pending",`⏳ Pendientes (${pendingCount})`],["active","🟢 Activas"],["inactive","⚫ Inactivas"],["az","A-Z"]].map(([val, lbl]) => (
+      {[["all","Todas"],["done",`✅ Check-in (${doneCount})`],["lastweek",`📅 Check-ins semana pasada (${lastWeekCount})`],["pending",`⏳ Pendientes (${pendingCount})`],["active","🟢 Activas"],["inactive","⚫ Inactivas"],["az","A-Z"]].map(([val, lbl]) => (
         <button key={val} onClick={() => setFilter(val)}
           style={{ background: filter===val ? t.accentAlpha : t.bgCard, border: `1.5px solid ${filter===val ? "rgba(229,140,196,0.3)" : t.border}`, borderRadius: 10, padding: "8px 14px", color: filter===val ? t.accent : t.textSub, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", transition: "all 0.15s", flexShrink: 0 }}>
           {lbl}
@@ -5216,10 +5223,12 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
     </div>
 
     {/* List */}
-    {filtered.length === 0 && <Empty icon="users" text={filter==="done" ? "Ninguna clienta ha hecho check-in esta semana" : filter==="pending" ? "Todas las clientas han hecho check-in 🎉" : "Sin clientas"}/>}
+    {filtered.length === 0 && <Empty icon="users" text={filter==="done" ? "Ninguna clienta ha hecho check-in esta semana" : filter==="lastweek" ? "Ninguna clienta hizo check-in la semana pasada" : filter==="pending" ? "Todas las clientas han hecho check-in 🎉" : "Sin clientas"}/>}
     {filtered.map(c => {
       const lastW = (db.weightHistory[c.id]||[]).slice(-1)[0];
       const hasCheckin = hasCheckinForWeek(db.checkins?.[c.id], relevantWeekKey);
+      const hasLastWeek = hasCheckinForWeek(db.checkins?.[c.id], lastWeekKey);
+      const shownCheckin = filter === "lastweek" ? hasLastWeek : hasCheckin;
       // Calculate streak
       const clientCheckins = db.checkins?.[c.id] || {};
       const allDoneKeys = Object.keys(clientCheckins).filter(k => clientCheckins[k]).sort();
@@ -5247,12 +5256,12 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
                               undefined;
 
       return (
-        <Card key={c.id} onClick={() => filter === "done" ? onSelCheckin(c.id) : onSel(c.id)} style={{ padding: "10px 12px", marginBottom: 6, ...(cardBorderLeft ? { borderLeft: cardBorderLeft } : {}) }}>
+        <Card key={c.id} onClick={() => filter === "done" ? onSelCheckin(c.id, relevantWeekKey) : filter === "lastweek" ? onSelCheckin(c.id, lastWeekKey) : onSel(c.id)} style={{ padding: "10px 12px", marginBottom: 6, ...(cardBorderLeft ? { borderLeft: cardBorderLeft } : {}) }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <div style={{ position: "relative" }}>
               <Av initials={c.avatar} size={38}/>
-              <div style={{ position: "absolute", bottom: -2, right: -2, width: 13, height: 13, borderRadius: "50%", background: hasCheckin ? t.accent : t.bgElevated, border: `2px solid ${t.bg}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7 }}>
-                {hasCheckin ? "✓" : ""}
+              <div style={{ position: "absolute", bottom: -2, right: -2, width: 13, height: 13, borderRadius: "50%", background: shownCheckin ? t.accent : t.bgElevated, border: `2px solid ${t.bg}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7 }}>
+                {shownCheckin ? "✓" : ""}
               </div>
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -5262,7 +5271,7 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
                   <div style={{ fontSize: 13, fontWeight: 800, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                  <span style={{ fontSize: 14 }}>{hasCheckin ? "✅" : hasAnyCheckin(clientCheckins) ? "⏳" : "🆕"}</span>
+                  <span style={{ fontSize: 14 }}>{shownCheckin ? "✅" : hasAnyCheckin(clientCheckins) ? "⏳" : "🆕"}</span>
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" }}>
@@ -5274,7 +5283,7 @@ const AList = ({ clients, q, setQ, db, filter, setFilter, onSel, onSelCheckin, o
                     🔥 {streak}sem
                   </span>
                 )}
-                {filter === "done" && (
+                {(filter === "done" || filter === "lastweek") && (
                   <span style={{ fontSize: 10, fontWeight: 800, color: t.accent }}>
                     Ver check-in ›
                   </span>
@@ -8536,9 +8545,11 @@ const ATrackingTab = ({ client, onlyWeekKey }) => {
 // Pol (2026-12-19): desde ✅ Check-in, tocar una clienta abre su check-in
 // de esta semana (respuestas y fotos), no su ficha. Volver regresa a la
 // lista con el filtro conservado; el historial completo sigue en la ficha.
-const ACheckinWeekView = ({ client, onBack, onOpenHistory }) => {
+const ACheckinWeekView = ({ client, weekKey: weekKeyProp, onBack, onOpenHistory }) => {
   const { db } = useApp();
-  const weekKey = getCalWeekKey(new Date());
+  const currentWeekKey = getCalWeekKey(new Date());
+  const weekKey = weekKeyProp || currentWeekKey;
+  const isLastWeek = weekKey !== currentWeekKey;
   const entries = checkinEntriesForWeek((db.checkins || {})[client.id], weekKey);
   return (
     <div>
@@ -8550,12 +8561,12 @@ const ACheckinWeekView = ({ client, onBack, onOpenHistory }) => {
         <Av initials={client.avatar} size={44}/>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 18, fontWeight: 900, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{client.name}</div>
-          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>Check-in de esta semana · {getCalWeekRange(mondayOfWeekKey(weekKey))}</div>
+          <div style={{ fontSize: 12, color: t.textSub, marginTop: 1 }}>{isLastWeek ? "Check-in semana pasada" : "Check-in de esta semana"} · {getCalWeekRange(mondayOfWeekKey(weekKey))}</div>
         </div>
       </div>
       {entries.length > 1 && (
         <div style={{ fontSize: 12, color: t.textSub, margin: "8px 0 12px", lineHeight: 1.5 }}>
-          Ha hecho {entries.length} check-ins esta semana; se muestra el último.
+          Ha hecho {entries.length} check-ins {isLastWeek ? "la semana pasada" : "esta semana"}; se muestra el último.
         </div>
       )}
       <div style={{ marginTop: 12 }}>
