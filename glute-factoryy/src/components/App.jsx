@@ -2350,6 +2350,69 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
     return sets.length ? sets.map(setLabel).join(" · ") : setLabel(e);
   };
 
+  // Historial agrupado por día de entreno: Día 1 con su historial, Día 2 el
+  // suyo, etc. Registros de días ya no presentes (o sin día) van aparte al
+  // final para que no desaparezcan. Sin estructura, se agrupa por el día
+  // guardado en cada registro.
+  const historyGroups = (() => {
+    const groupNames = days.length ? days.map(d => d.name)
+      : [...new Set(entries.map(e => e.day || "").filter(Boolean))];
+    const groups = groupNames
+      .map(name => ({ name, entries: entries.filter(e => (e.day || "") === name).slice(0, 30) }))
+      .filter(g => g.entries.length > 0);
+    const other = entries.filter(e => !groupNames.includes(e.day || "")).slice(0, 30);
+    if (other.length) groups.push({ name: groups.length ? "Otros registros" : "Historial", entries: other });
+    return groups;
+  })();
+  const renderHistoryEntry = e => (
+              <div key={e.id} style={{ padding: "9px 0", borderTop: `1px solid ${t.border}` }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.exercise}</div>
+                    <div style={{ fontSize: 11, color: t.textSub }}>{fmtDateShort(e.date)}</div>
+                    {e.note && <div style={{ fontSize: 11, color: t.textSub, fontStyle: "italic", marginTop: 2 }}>“{e.note}”</div>}
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, textAlign: "right" }}>{entryLabel(e)}</div>
+                  {!readOnly && (
+                    <>
+                      <button type="button" aria-label={`Editar ${e.exercise}`}
+                        onClick={() => { setEditing(e.id); const sets = asArray(e.sets); setEditForm({ exercise: e.exercise, weight: sets[0]?.weightKg ?? e.weightKg ?? "", reps: sets[0]?.reps ?? e.reps ?? "", extraSets: sets.slice(1).map(x => ({ weight: x.weightKg ?? "", reps: x.reps ?? "" })), note: e.note || "", date: e.date, day: e.day || "" }); }}
+                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, minWidth: 36, minHeight: 36, fontSize: 14 }}>✏️</button>
+                      <button type="button" aria-label={`Borrar ${e.exercise}`} onClick={() => removeEntry(e)} disabled={busy}
+                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <Icon n="trash" s={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+                {editing === e.id && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                    <input aria-label="Ejercicio" value={editForm.exercise} onChange={ev => setEditForm(f => ({ ...f, exercise: ev.target.value }))} style={{ ...inputStyle, width: "100%" }} />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input aria-label="Peso kg" inputMode="decimal" placeholder="Peso kg" value={editForm.weight} onChange={ev => setEditForm(f => ({ ...f, weight: ev.target.value }))} style={{ ...inputStyle, flex: 1 }} />
+                      <input aria-label="Repeticiones" inputMode="numeric" placeholder="Reps" value={editForm.reps} onChange={ev => setEditForm(f => ({ ...f, reps: ev.target.value }))} style={{ ...inputStyle, flex: 0.8 }} />
+                      <input aria-label="Fecha" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} style={{ ...inputStyle, flex: 1.2 }} />
+                    </div>
+                    {asArray(editForm.extraSets).map((extra, si) => (
+                      <div key={si} style={{ display: "flex", gap: 6 }}>
+                        <input aria-label={`Peso serie ${si + 2}`} inputMode="decimal" placeholder="Peso kg" value={extra.weight || ""} onChange={ev => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).map((x, j) => j === si ? { ...x, weight: ev.target.value } : x) }))} style={{ ...inputStyle, flex: 1 }} />
+                        <input aria-label={`Repeticiones serie ${si + 2}`} inputMode="numeric" placeholder="Reps" value={extra.reps || ""} onChange={ev => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).map((x, j) => j === si ? { ...x, reps: ev.target.value } : x) }))} style={{ ...inputStyle, flex: 0.8 }} />
+                        <button type="button" aria-label={`Quitar serie ${si + 2}`} onClick={() => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).filter((_, j) => j !== si) }))}
+                          style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 32, fontSize: 14 }}>✕</button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => setEditForm(f => ({ ...f, extraSets: [...asArray(f.extraSets), { weight: "", reps: "" }].slice(0, 9) }))}
+                      style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.textDim, padding: 0, textAlign: "left" }}>＋ serie</button>
+                    <input aria-label="Sensaciones" placeholder="Sensaciones… (opcional)" maxLength={500} value={editForm.note} onChange={ev => setEditForm(f => ({ ...f, note: ev.target.value }))} style={{ ...inputStyle, width: "100%", padding: "7px 10px", fontSize: 12 }} />
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <Btn onClick={saveEdit} disabled={busy} size="sm" style={{ flex: 1 }}>Guardar cambios</Btn>
+                      <Btn onClick={() => setEditing(null)} variant="ghost" size="sm">Cancelar</Btn>
+                    </div>
+                  </div>
+                )}
+              </div>
+  );
+
   return (
     <Card style={{ marginTop: 16 }}>
       <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
@@ -2527,52 +2590,10 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
           <div style={{ fontSize: 11, color: t.textSub, fontWeight: 700, letterSpacing: "0.06em", margin: "16px 0 4px" }}>HISTORIAL</div>
           {entries.length === 0
             ? <div style={{ fontSize: 13, color: t.textSub }}>Sin registros todavía.</div>
-            : entries.slice(0, 30).map(e => (
-              <div key={e.id} style={{ padding: "9px 0", borderTop: `1px solid ${t.border}` }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: t.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.exercise}</div>
-                    <div style={{ fontSize: 11, color: t.textSub }}>{[e.day, fmtDateShort(e.date)].filter(Boolean).join(" · ")}</div>
-                    {e.note && <div style={{ fontSize: 11, color: t.textSub, fontStyle: "italic", marginTop: 2 }}>“{e.note}”</div>}
-                  </div>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, textAlign: "right" }}>{entryLabel(e)}</div>
-                  {!readOnly && (
-                    <>
-                      <button type="button" aria-label={`Editar ${e.exercise}`}
-                        onClick={() => { setEditing(e.id); const sets = asArray(e.sets); setEditForm({ exercise: e.exercise, weight: sets[0]?.weightKg ?? e.weightKg ?? "", reps: sets[0]?.reps ?? e.reps ?? "", extraSets: sets.slice(1).map(x => ({ weight: x.weightKg ?? "", reps: x.reps ?? "" })), note: e.note || "", date: e.date, day: e.day || "" }); }}
-                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, minWidth: 36, minHeight: 36, fontSize: 14 }}>✏️</button>
-                      <button type="button" aria-label={`Borrar ${e.exercise}`} onClick={() => removeEntry(e)} disabled={busy}
-                        style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        <Icon n="trash" s={14} />
-                      </button>
-                    </>
-                  )}
-                </div>
-                {editing === e.id && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
-                    <input aria-label="Ejercicio" value={editForm.exercise} onChange={ev => setEditForm(f => ({ ...f, exercise: ev.target.value }))} style={{ ...inputStyle, width: "100%" }} />
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input aria-label="Peso kg" inputMode="decimal" placeholder="Peso kg" value={editForm.weight} onChange={ev => setEditForm(f => ({ ...f, weight: ev.target.value }))} style={{ ...inputStyle, flex: 1 }} />
-                      <input aria-label="Repeticiones" inputMode="numeric" placeholder="Reps" value={editForm.reps} onChange={ev => setEditForm(f => ({ ...f, reps: ev.target.value }))} style={{ ...inputStyle, flex: 0.8 }} />
-                      <input aria-label="Fecha" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} style={{ ...inputStyle, flex: 1.2 }} />
-                    </div>
-                    {asArray(editForm.extraSets).map((extra, si) => (
-                      <div key={si} style={{ display: "flex", gap: 6 }}>
-                        <input aria-label={`Peso serie ${si + 2}`} inputMode="decimal" placeholder="Peso kg" value={extra.weight || ""} onChange={ev => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).map((x, j) => j === si ? { ...x, weight: ev.target.value } : x) }))} style={{ ...inputStyle, flex: 1 }} />
-                        <input aria-label={`Repeticiones serie ${si + 2}`} inputMode="numeric" placeholder="Reps" value={extra.reps || ""} onChange={ev => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).map((x, j) => j === si ? { ...x, reps: ev.target.value } : x) }))} style={{ ...inputStyle, flex: 0.8 }} />
-                        <button type="button" aria-label={`Quitar serie ${si + 2}`} onClick={() => setEditForm(f => ({ ...f, extraSets: asArray(f.extraSets).filter((_, j) => j !== si) }))}
-                          style={{ background: "none", border: "none", cursor: "pointer", color: t.textDim, minWidth: 32, fontSize: 14 }}>✕</button>
-                      </div>
-                    ))}
-                    <button type="button" onClick={() => setEditForm(f => ({ ...f, extraSets: [...asArray(f.extraSets), { weight: "", reps: "" }].slice(0, 9) }))}
-                      style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, color: t.textDim, padding: 0, textAlign: "left" }}>＋ serie</button>
-                    <input aria-label="Sensaciones" placeholder="Sensaciones… (opcional)" maxLength={500} value={editForm.note} onChange={ev => setEditForm(f => ({ ...f, note: ev.target.value }))} style={{ ...inputStyle, width: "100%", padding: "7px 10px", fontSize: 12 }} />
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <Btn onClick={saveEdit} disabled={busy} size="sm" style={{ flex: 1 }}>Guardar cambios</Btn>
-                      <Btn onClick={() => setEditing(null)} variant="ghost" size="sm">Cancelar</Btn>
-                    </div>
-                  </div>
-                )}
+            : historyGroups.map(g => (
+              <div key={g.name}>
+                <div style={{ fontSize: 12, fontWeight: 800, color: t.accent, margin: "14px 0 2px" }}>{g.name}</div>
+                {g.entries.map(renderHistoryEntry)}
               </div>
             ))}
         </div>
