@@ -1312,7 +1312,7 @@ const AccessRequestForm = ({ onClose }) => {
   return (
     <Card accent style={{ padding: "28px 24px", marginTop: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
-        <div style={{ fontSize: 20, fontWeight: 800, color: t.text, letterSpacing: "-0.02em" }}>📩 Solicitar acceso</div>
+        <div style={{ fontSize: 20, fontWeight: 800, color: t.text, letterSpacing: "-0.02em" }}>📩 Solicitar información</div>
         <button onClick={onClose} aria-label="Cerrar formulario" style={{ background: "none", border: "none", cursor: "pointer", color: t.textSub, fontSize: 20, lineHeight: 1, minWidth: 40, minHeight: 40 }}>×</button>
       </div>
       <div style={{ fontSize: 13, color: t.textSub, marginBottom: 20 }}>
@@ -1466,12 +1466,27 @@ const Login = () => {
 
       <div style={{ width: "100%", maxWidth: 380, position: "relative" }}>
         {/* Logo block */}
-        <div style={{ textAlign: "center", marginBottom: 44 }}>
+        <div style={{ textAlign: "center", marginBottom: 28 }}>
           <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <img src="/logo.svg" alt="GluteFactoryy" style={{ width: 260, maxWidth: "80vw", height: "auto", display: "block" }} />
             <div style={{ color: t.textSub, fontSize: 13, fontWeight: 500, marginTop: 4 }}>Plataforma de seguimiento personalizado</div>
           </div>
         </div>
+
+        {/* Solicitar acceso — formulario en la pantalla principal */}
+        {!showAccess ? (
+          <>
+          <div style={{ marginTop: 0, textAlign: "center", color: t.textSub, fontSize: 13, fontWeight: 600 }}>¿Quieres entrar en GluteFactoryy?</div>
+          <button onClick={() => setShowAccess(true)}
+            style={{ display: "block", width: "100%", marginTop: 10, marginBottom: 22, background: "linear-gradient(135deg, rgba(229,140,196,0.22), rgba(229,140,196,0.08))", border: `2px solid ${t.accent}`, borderRadius: 16, padding: "20px 16px", cursor: "pointer", color: t.text, fontFamily: "inherit", fontSize: 17, fontWeight: 800, textAlign: "center", boxSizing: "border-box", boxShadow: "0 0 24px rgba(229,140,196,0.35)", lineHeight: 1.3 }}>
+            📩 Solicitar información
+            <span style={{ display: "block", marginTop: 6, fontSize: 13, fontWeight: 600, color: t.accent }}>Pulsa aquí y rellena el formulario</span>
+          </button>
+          </>
+        ) : (
+          <AccessRequestForm onClose={() => setShowAccess(false)} />
+        )}
+
 
         {/* Form */}
         <Card accent style={{ padding: "28px 24px" }}>
@@ -1497,20 +1512,6 @@ const Login = () => {
             {loading ? "Verificando..." : "Entrar"}
           </Btn>
         </Card>
-
-        {/* Solicitar acceso — formulario en la pantalla principal */}
-        {!showAccess ? (
-          <>
-          <div style={{ marginTop: 18, textAlign: "center", color: t.textSub, fontSize: 13, fontWeight: 600 }}>¿Aún no tienes acceso?</div>
-          <button onClick={() => setShowAccess(true)}
-            style={{ display: "block", width: "100%", marginTop: 10, background: "linear-gradient(135deg, rgba(229,140,196,0.22), rgba(229,140,196,0.08))", border: `2px solid ${t.accent}`, borderRadius: 16, padding: "20px 16px", cursor: "pointer", color: t.text, fontFamily: "inherit", fontSize: 17, fontWeight: 800, textAlign: "center", boxSizing: "border-box", boxShadow: "0 0 24px rgba(229,140,196,0.35)", lineHeight: 1.3 }}>
-            📩 Solicitar acceso al team GluteFactoryy
-            <span style={{ display: "block", marginTop: 6, fontSize: 13, fontWeight: 600, color: t.accent }}>Pulsa aquí y rellena el formulario</span>
-          </button>
-          </>
-        ) : (
-          <AccessRequestForm onClose={() => setShowAccess(false)} />
-        )}
 
         {/* Demo block removed — credentials managed by admin only */}
         <div style={{ textAlign: "center", marginTop: 20 }}>
