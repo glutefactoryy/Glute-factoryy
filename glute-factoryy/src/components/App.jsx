@@ -103,7 +103,7 @@ const signStoragePaths = async (paths) => {
   const map = {};
   if (!unique.length || !authSession) return map;
   try {
-    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/sign/checkin-photos`, {
+    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/sign/checkin-photos`, {
       method: "POST", headers: sbHeaders(),
       body: JSON.stringify({ expiresIn: 3600, paths: unique }),
     }, 30000);
@@ -328,7 +328,7 @@ const deleteStoragePath = async (path) => {
   if (!path) return false;
   try {
     const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${String(path).split("/").map(encodeURIComponent).join("/")}`, {
-      method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}` },
+      method: "DELETE", headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}` },
     }, 30000);
     return r.ok;
   } catch { return false; }
@@ -547,7 +547,7 @@ const deleteClientStorage = async (clientId) => {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/list/checkin-photos`, {
         method: "POST",
-        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/json" },
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({ prefix, limit: 1000 }),
       }, 30000);
       if (!r.ok) return false;
@@ -559,7 +559,7 @@ const deleteClientStorage = async (clientId) => {
   try {
     const r = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos`, {
       method: "DELETE",
-      headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/json" },
+      headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({ prefixes: paths }),
     }, 30000);
     return r.ok;
@@ -6044,7 +6044,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
     try {
       const res = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
         method: "POST",
-        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
         body: file,
       }, 120000);
       if (!res.ok) { const errText = await res.text(); throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`); }
@@ -6660,7 +6660,7 @@ const AEditDiet = ({ client, diet: init, setDb }) => {
     try {
       const res = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
         method: "POST",
-        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
+        headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`, "Content-Type": "application/pdf", "x-upsert": "true" },
         body: file,
       }, 120000);
       if (!res.ok) {
@@ -7885,7 +7885,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
         if (onProgress && attempt > 1) onProgress(`Reintentando... (${attempt}/${MAX_ATTEMPTS})`);
         const res = await fetchWithTimeout(`${SB_URL}/storage/v1/object/checkin-photos/${path}`, {
           method: "POST",
-          headers: { "apikey": SB_KEY, "Authorization": `Bearer ${SB_KEY}`, "Content-Type": "image/jpeg", "x-upsert": "true" },
+          headers: { "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`, "Content-Type": "image/jpeg", "x-upsert": "true" },
           body: blob,
         }, 60000);
         if (res.ok) {
