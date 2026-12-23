@@ -5255,7 +5255,7 @@ const AdminApp = () => {
       </div>
 
       <div style={{ padding: "16px 16px 40px" }} className="fade-up">
-        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} filter={listFilter} setFilter={setListFilter} onSel={id=>{setSelId(id);setDetailTab("profile");setView("detail");}} onSelCheckin={(id, weekKey)=>{setSelId(id);setCheckinWeekKey(weekKey || null);setView("checkin");}} onNew={()=>setView("new")} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
+        {view === "list"      && <AList clients={filtered} q={q} setQ={setQ} db={db} filter={listFilter} setFilter={setListFilter} onSel={id=>{setSelId(id);setDetailTab("profile");setView("detail");}} onSelCheckin={(id, weekKey)=>{setSelId(id);setCheckinWeekKey(weekKey || null);setView("checkin");}} onNew={()=>{ setPrefilledRequest(null); setView("new"); }} onDel={del} onErrors={()=>setView("errors")} onPayments={()=>setView("payments")} onRequests={()=>setView("requests")}/>}
         {view === "checkin"   && (sel
           ? <ACheckinWeekView client={sel} weekKey={checkinWeekKey} onBack={() => setView("list")} onOpenHistory={() => { setDetailTab("tracking"); setView("detail"); }}/>
           : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
@@ -5265,7 +5265,7 @@ const AdminApp = () => {
         {view === "detail"    && (sel
           ? <ADetail client={sel} db={db} setDb={setDb} initialTab={detailTab} onDel={()=>del(sel.id)}/>
           : <div style={{ textAlign: "center", padding: 40, color: t.textSub, fontSize: 14 }}>Esta clienta ya no existe. <button onClick={() => setView("list")} style={{ background: "none", border: "none", color: t.accent, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", fontSize: 14, minHeight: 40 }}>Volver a la lista</button></div>)}
-        {view === "new"       && <ANewClient db={db} setDb={setDb} prefilled={prefilledRequest} onDone={()=>{ setPrefilledRequest(null); setView("list"); }}/>}
+        {view === "new"       && <ANewClient key={prefilledRequest?.id || "new"} db={db} setDb={setDb} prefilled={prefilledRequest} onDone={()=>{ setPrefilledRequest(null); setView("list"); }}/>}
         {view === "settings"  && <AdminSettings onBack={() => setView("list")} onChangelog={() => setView("changelog")} onAdmins={() => setView("admins")} onPaymentSettings={() => setView("paysettings")} isSuperAdmin={isSuperAdmin}/>}
         {view === "paysettings" && isSuperAdmin && <AdminPaymentSettings onBack={() => setView("settings")}/>}
         {view === "admins"    && isSuperAdmin && <AdminManagement onBack={() => setView("settings")}/>}
@@ -6956,6 +6956,9 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
         ? { ...c, driveFolderId: driveResult.folderId, driveFolderUrl: driveResult.folderUrl } : c) }));
     }
     setCreatedInfo({ name: f.name.trim(), email: savedEmail, password: savedPassword, emailResult, driveResult });
+    // Formulario limpio para la siguiente: no reaparece la clienta creada.
+    setF({ name: "", email: "", password: genPassword(), service_type: "full" });
+    setCopied(false);
   };
 
   if (createdInfo) {
