@@ -1716,20 +1716,29 @@ const ClientApp = () => {
   const [tab, setTab] = useState("home");
   const [showSettings, setShowSettings] = useState(false);
   const [showQuestionnaire, setShowQuestionnaire] = useState(false);
-  const [hasQuestionnaire, setHasQuestionnaire] = useState(null); // null = loading
+  const [hasQuestionnaire, setHasQuestionnaire] = useState(null); // null = comprobando
+  const [questionnaireCheckFailed, setQuestionnaireCheckFailed] = useState(false);
+  const [questionnaireCheckNonce, setQuestionnaireCheckNonce] = useState(0);
   const client = db.clients.find(c => c.id === currentUser.clientId);
   useEffect(() => { window.scrollTo(0, 0); }, [tab, showSettings, showQuestionnaire]);
 
-  // Check if questionnaire is filled
+  // ¿Tiene cuestionario inicial completado? Hasta saberlo no se enseña
+  // Dieta/Rutina/Reporte (clienta nueva, Pol 2026-12-23). Si la consulta
+  // falla no se afirma que falte: la pantalla de espera ofrece reintentar,
+  // abrir el cuestionario o cerrar sesión, nunca un encierro sin salida.
   useEffect(() => {
     if (!client) return;
+    let cancelled = false;
+    setHasQuestionnaire(null);
+    setQuestionnaireCheckFailed(false);
     (async () => {
-      try {
-        const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}`);
-        if (rows) setHasQuestionnaire(rows.length > 0); // si falla la carga, no afirmes que falta
-      } catch {}
+      const rows = await sb.select("client_questionnaires", `?client_id=eq.${encodeURIComponent(client.id)}&select=id`);
+      if (cancelled) return;
+      if (Array.isArray(rows)) setHasQuestionnaire(rows.length > 0);
+      else setQuestionnaireCheckFailed(true);
     })();
-  }, [client?.id]);
+    return () => { cancelled = true; };
+  }, [client?.id, questionnaireCheckNonce]);
 
   // Sesión guardada de una clienta borrada: limpia sesión y vuelve al login
   const [sessionCleared, setSessionCleared] = useState(false);
@@ -1768,7 +1777,50 @@ const ClientApp = () => {
   }
 
   // Show questionnaire if open
-  if (showQuestionnaire) return <ClientQuestionnaire client={client} onDone={() => { setShowQuestionnaire(false); setHasQuestionnaire(true); }} onBack={() => setShowQuestionnaire(false)}/>;
+  if (showQuestionnaire) return <ClientQuestionnaire client={client} onDone={() => { setShowQuestionnaire(false); setHasQuestionnaire(true); setQuestionnaireCheckFailed(false); setTab("home"); }} onBack={() => setShowQuestionnaire(false)}/>;
+
+  // Sin cuestionario inicial completado (o aún comprobándolo / consulta
+  // fallida): solo aparece la opción de cuestionario inicial. Nada de
+  // Dieta, Rutina ni Reporte, ni navegación, hasta completarlo; al
+  // enviarlo, onDone desbloquea todo sin salir de la app.
+  if (hasQuestionnaire !== true) return (
+    <div style={{ minHeight: "100vh", background: t.bg, maxWidth: 430, margin: "0 auto", padding: "calc(env(safe-area-inset-top, 0px) + 20px) 20px 40px", display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+        <div>
+          <div style={{ fontSize: 12, color: t.textSub, fontWeight: 600, letterSpacing: "0.04em", marginBottom: 2 }}><GFLogo size="sm" /></div>
+          <div style={{ fontSize: 22, fontWeight: 900, color: t.text, letterSpacing: "-0.03em" }}>Hola, {(client.name || "").split(" ")[0]} 👋</div>
+        </div>
+        <button onClick={logout} aria-label="Cerrar sesión" style={{ background: t.bgElevated, border: `1px solid ${t.border}`, borderRadius: 12, width: 42, height: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.textSub }}>
+          <Icon n="logout" s={17}/>
+        </button>
+      </div>
+
+      {hasQuestionnaire === null && !questionnaireCheckFailed ? (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", padding: 24 }}>
+          <img src="/logo-mini.svg" alt="GluteFactoryy" style={{ width: 90, height: "auto", marginBottom: 20 }} />
+          <div style={{ fontSize: 15, color: t.textSub, animation: "pulse 1.5s infinite" }}>Cargando tu perfil…</div>
+        </div>
+      ) : (
+        <Card accent>
+          <div style={{ fontSize: 34, marginBottom: 12 }}>📋</div>
+          <div style={{ fontSize: 20, fontWeight: 900, color: t.text, letterSpacing: "-0.02em", marginBottom: 8 }}>Cuestionario inicial</div>
+          <div style={{ fontSize: 14, color: t.textSub, lineHeight: 1.6, marginBottom: 20 }}>
+            {questionnaireCheckFailed
+              ? "No hemos podido comprobar si ya lo tienes completado. Puedes reintentarlo o abrir el cuestionario directamente."
+              : "Antes de empezar, completa tu cuestionario inicial. En cuanto lo envíes, tendrás acceso a tu dieta, tu rutina y tus reportes."}
+          </div>
+          {questionnaireCheckFailed && (
+            <div style={{ marginBottom: 12 }}>
+              <Btn onClick={() => setQuestionnaireCheckNonce(n => n + 1)} full>Reintentar</Btn>
+            </div>
+          )}
+          <Btn onClick={() => setShowQuestionnaire(true)} full>
+            {questionnaireCheckFailed ? "Abrir cuestionario inicial" : "Rellenar cuestionario inicial"}
+          </Btn>
+        </Card>
+      )}
+    </div>
+  );
 
   // Client settings — change password
   if (showSettings) return (
