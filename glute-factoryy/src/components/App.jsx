@@ -9,19 +9,113 @@ const APP_VERSION = "7.0.0";
 const SB_URL = "https://ndaryiybcfgcqrypmpkk.supabase.co";
 const SB_KEY = "sb_publishable_Kl5tM_Lsi9BR7cYCL0DigA_S16rNYn2";
 
-const SB_H = {
+// ─── Sesión Supabase Auth (endurecimiento 2026-12-23) ───────────────────────
+// El JWT de la sesión viaja en Authorization; la clave publicable solo va en
+// apikey. Sin sesión, Authorization lleva la clave publicable (rol anon: solo
+// puede insertar en access_requests/error_logs según las políticas RLS).
+let authSession = null; // { access_token, refresh_token, expires_at, user }
+try {
+  const raw = typeof localStorage !== "undefined" && localStorage.getItem("gf_auth_session");
+  if (raw) authSession = JSON.parse(raw);
+} catch {}
+const saveAuthSession = (data) => {
+  if (!data?.access_token) return false;
+  authSession = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token || authSession?.refresh_token || "",
+    expires_at: data.expires_at || (Math.floor(Date.now() / 1000) + (data.expires_in || 3600)),
+    user: data.user || authSession?.user || null,
+  };
+  try { localStorage.setItem("gf_auth_session", JSON.stringify(authSession)); } catch {}
+  return true;
+};
+const clearAuthSession = () => {
+  authSession = null;
+  try { localStorage.removeItem("gf_auth_session"); } catch {}
+};
+const sbHeaders = (extra = {}) => ({
   "apikey": SB_KEY,
-  "Authorization": `Bearer ${SB_KEY}`,
+  "Authorization": `Bearer ${authSession?.access_token || SB_KEY}`,
   "Content-Type": "application/json",
+  ...extra,
+});
+const SB_H = sbHeaders(); // compat: sb.* usa sbHeaders() en cada llamada
+
+let _refreshing = null;
+const refreshAuthSession = async () => {
+  if (!authSession?.refresh_token) return false;
+  if (_refreshing) return _refreshing;
+  _refreshing = (async () => {
+    try {
+      const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { "apikey": SB_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: authSession.refresh_token }),
+      });
+      if (!r.ok) { clearAuthSession(); return false; }
+      return saveAuthSession(await r.json());
+    } catch { return false; }
+    finally { _refreshing = null; }
+  })();
+  return _refreshing;
+};
+const ensureFreshSession = async () => {
+  if (!authSession) return false;
+  if (authSession.expires_at && authSession.expires_at - Math.floor(Date.now() / 1000) > 60) return true;
+  return refreshAuthSession();
 };
 
-// Fetch with timeout to prevent infinite hangs
-const fetchWithTimeout = (url, options = {}, ms = 25000) => {
+// Fetch with timeout; a Supabase le pone el JWT de sesión y reintenta una
+// vez tras refrescar si responde 401 (token caducado).
+const fetchWithTimeout = async (url, options = {}, ms = 25000, _retried = false) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
-  return fetch(url, { ...options, signal: controller.signal })
-    .finally(() => clearTimeout(timer));
+  const isSb = typeof url === "string" && url.startsWith(SB_URL);
+  const opts = isSb
+    ? { ...options, headers: { ...(options.headers || {}), "apikey": SB_KEY, "Authorization": `Bearer ${authSession?.access_token || SB_KEY}` } }
+    : options;
+  try {
+    const r = await fetch(url, { ...opts, signal: controller.signal });
+    if (isSb && r.status === 401 && authSession && !_retried && !url.includes("/auth/v1/")) {
+      if (await refreshAuthSession()) return fetchWithTimeout(url, options, ms, true);
+    }
+    return r;
+  } finally { clearTimeout(timer); }
 };
+
+// ─── Storage privado: rutas y URLs firmadas ─────────────────────────────────
+// En BD puede haber URL pública antigua, URL firmada caducada o ruta pelada;
+// todo se normaliza a ruta y se firma al cargar (1 h). Al guardar se conserva
+// el valor tal cual: la siguiente carga lo vuelve a firmar desde su ruta.
+const storagePathOf = (urlOrPath) => {
+  const v = String(urlOrPath || "");
+  for (const marker of ["/storage/v1/object/public/checkin-photos/", "/storage/v1/object/sign/checkin-photos/", "/storage/v1/object/checkin-photos/"]) {
+    const idx = v.indexOf(marker);
+    if (idx >= 0) {
+      const rest = v.slice(idx + marker.length).split("?")[0];
+      try { return decodeURIComponent(rest); } catch { return rest; }
+    }
+  }
+  return /^https?:\/\//i.test(v) ? null : (v.includes("/") ? v : null);
+};
+const signStoragePaths = async (paths) => {
+  const unique = [...new Set(paths.filter(Boolean))];
+  const map = {};
+  if (!unique.length || !authSession) return map;
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/storage/v1/sign/checkin-photos`, {
+      method: "POST", headers: sbHeaders(),
+      body: JSON.stringify({ expiresIn: 3600, paths: unique }),
+    }, 30000);
+    if (!r.ok) return map;
+    const rows = await r.json().catch(() => []);
+    (Array.isArray(rows) ? rows : []).forEach(row => {
+      if (row?.path && row?.signedURL) map[row.path] = `${SB_URL}/storage/v1${row.signedURL}`;
+    });
+  } catch {}
+  return map;
+};
+const signOneStoragePath = async (path) => (await signStoragePaths([path]))[path] || null;
 
 // ─── Utilidades seguras de fecha / número / texto ─────────────────────────────
 // Fecha local YYYY-MM-DD (toISOString es UTC: de madrugada en España daría ayer)
@@ -108,7 +202,8 @@ const genPassword = (len = 12) => {
 // La ruta exige las credenciales del admin logueado y las verifica en
 // servidor; solo viven en memoria de esta pestaña, nunca en localStorage.
 // Nunca se registra ninguna contraseña en consola/logs.
-let adminSessionCreds = null; // { email, password } solo en memoria, tras login admin
+// Las rutas /api verifican el JWT de Auth del admin (header Authorization);
+// ya no viaja ninguna contraseña de admin al servidor.
 const accessEmailText = ({ name, email, password }) => {
   const appUrl = typeof window !== "undefined" ? window.location.origin : "https://www.glutefactoryy.com";
   return {
@@ -126,8 +221,8 @@ const requestAccessEmail = async ({ name, email, password }) => {
   try {
     const r = await fetchWithTimeout("/api/send-access-email", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authSession?.access_token || ""}` },
+      body: JSON.stringify({ name, email, password }),
     }, 20000);
     if (r.ok) {
       const data = await r.json().catch(() => null);
@@ -149,8 +244,8 @@ const requestDriveFolder = async ({ clientId = "", email = "" } = {}) => {
   try {
     const r = await fetchWithTimeout("/api/create-drive-folder", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clientId, email, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authSession?.access_token || ""}` },
+      body: JSON.stringify({ clientId, email }),
     }, 30000);
     const data = await r.json().catch(() => null);
     if (r.ok && data?.ok === true) return data;
@@ -167,8 +262,8 @@ const requestSaveReportDrive = async ({ clientId, weekNumber }) => {
   try {
     const r = await fetchWithTimeout("/api/save-report-drive", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clientId, weekNumber, adminEmail: adminSessionCreds?.email || "", adminPassword: adminSessionCreds?.password || "" }),
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authSession?.access_token || ""}` },
+      body: JSON.stringify({ clientId, weekNumber }),
     }, 60000);
     const data = await r.json().catch(() => null);
     if (r.ok && data?.ok === true) return data;
@@ -177,6 +272,49 @@ const requestSaveReportDrive = async ({ clientId, weekNumber }) => {
   } catch {
     return { ok: false, notConfigured: false };
   }
+};
+// Crear/resetear/borrar usuarios Auth: RPC admin_* en Postgres
+// (SECURITY DEFINER, exigen JWT de admin; sin service_role en Vercel).
+const requestAdminUsers = async (payload) => {
+  const rpc = {
+    create_client: ["admin_create_person", { p_kind: "client", p_person: payload.client, p_password: payload.password }],
+    create_admin: ["admin_create_person", { p_kind: "admin", p_person: payload.admin, p_password: payload.password }],
+    reset_password: ["admin_reset_password", { p_kind: payload.kind, p_id: payload.id, p_password: payload.password }],
+    update_email: ["admin_update_email", { p_kind: payload.kind, p_id: payload.id, p_email: payload.email }],
+    delete_auth_user: ["admin_delete_auth_user", { p_kind: payload.kind, p_id: payload.id, p_auth_user_id: payload.authUserId || null }],
+  }[payload.action];
+  if (!rpc) return { ok: false, error: "accion" };
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/rest/v1/rpc/${rpc[0]}`, {
+      method: "POST", headers: sbHeaders(), body: JSON.stringify(rpc[1]),
+    }, 30000);
+    const data = await r.json().catch(() => null);
+    if (r.ok && data?.ok === true) return data;
+    return { ok: false, error: data?.message || "", status: r.status };
+  } catch { return { ok: false, error: "network" }; }
+};
+// Cambiar mi propia contraseña en Auth (clienta/admin ya dentro).
+const authUpdateOwnPassword = async (newPassword) => {
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/auth/v1/user`, {
+      method: "PUT", headers: sbHeaders(),
+      body: JSON.stringify({ password: cleanPasswordOf(newPassword) }),
+    }, 20000);
+    return r.ok;
+  } catch { return false; }
+};
+// Verificar la contraseña actual sin cerrar sesión: grant nuevo para el
+// mismo usuario; si acierta, la sesión guardada se actualiza con la nueva.
+const authVerifyPassword = async (email, password) => {
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/auth/v1/token?grant_type=password`, {
+      method: "POST", headers: { "apikey": SB_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: cleanEmailOf(email), password: cleanPasswordOf(password) }),
+    }, 20000);
+    if (!r.ok) return false;
+    saveAuthSession(await r.json());
+    return true;
+  } catch { return false; }
 };
 // Nombre normalizado para detectar duplicados (sin acentos/mayúsculas/espacios extra)
 const normName = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -196,10 +334,9 @@ const deleteStoragePath = async (path) => {
   } catch { return false; }
 };
 const deleteStorageUrl = async (url) => {
-  const marker = "/storage/v1/object/public/checkin-photos/";
-  const idx = String(url || "").indexOf(marker);
-  if (idx < 0) return false;
-  try { return deleteStoragePath(decodeURIComponent(String(url).slice(idx + marker.length))); } catch { return deleteStoragePath(String(url).slice(idx + marker.length)); }
+  const path = storagePathOf(url);
+  if (!path) return false;
+  return deleteStoragePath(path);
 };
 // ¿Ese email (ya en minúsculas) lo usa otro admin u otra clienta en servidor?
 // ilike escapado: caza duplicados por mayúsculas. Devuelve true/false, o null
@@ -248,7 +385,7 @@ const sb = {
   },
   async select(table, q = "") {
     try {
-      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${q}`, { headers: SB_H });
+      const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${q}`, { headers: sbHeaders() });
       if (!r.ok) { sb._fail(table, r.status, await r.text()); return null; }
       sb.lastError = null;
       return await r.json();
@@ -274,7 +411,7 @@ const sb = {
       const qs = onConflict ? `?on_conflict=${onConflict}` : "";
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}${qs}`, {
         method: "POST",
-        headers: { ...SB_H, "Prefer": "resolution=merge-duplicates,return=representation" },
+        headers: { ...sbHeaders(), "Prefer": "resolution=merge-duplicates,return=representation" },
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
@@ -288,7 +425,7 @@ const sb = {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}`, {
         method: "POST",
-        headers: { ...SB_H, "Prefer": "return=representation" },
+        headers: { ...sbHeaders(), "Prefer": "return=representation" },
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
@@ -303,7 +440,7 @@ const sb = {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
         method: "PATCH",
-        headers: { ...SB_H, "Prefer": "return=representation" },
+        headers: { ...sbHeaders(), "Prefer": "return=representation" },
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
@@ -320,7 +457,7 @@ const sb = {
     if (!table || !col || val === null || val === undefined || val === "") return false;
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${col}=eq.${encodeURIComponent(val)}`, {
-        method: "DELETE", headers: { ...SB_H, "Prefer": "return=representation" },
+        method: "DELETE", headers: { ...sbHeaders(), "Prefer": "return=representation" },
       });
       if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
       const rows = await r.json().catch(() => []);
@@ -339,7 +476,7 @@ const sbRemoveWhere = async (table, query, { allowZero = false } = {}) => {
   if (!table || !query) return false;
   try {
     const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
-      method: "DELETE", headers: { ...SB_H, "Prefer": "return=representation" },
+      method: "DELETE", headers: { ...sbHeaders(), "Prefer": "return=representation" },
     });
     if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
     const rows = await r.json().catch(() => []);
@@ -371,7 +508,7 @@ const sbPatchWhere = async (table, query, data, { allowZero = false } = {}) => {
   try {
     const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}?${query}`, {
       method: "PATCH",
-      headers: { ...SB_H, "Prefer": "return=representation" },
+      headers: { ...sbHeaders(), "Prefer": "return=representation" },
       body: JSON.stringify(data),
     });
     if (!r.ok) { sb._fail(table, r.status, await r.text()); return false; }
@@ -439,14 +576,18 @@ const sendNotification = async (adminId, type, title, body, linkType = null, lin
 };
 
 const notifyAllAdmins = async (exceptId, type, title, body, linkType = null, linkId = null) => {
-  const admins = await sb.select("admins", "?select=id");
-  if (!Array.isArray(admins)) return false;
-  const targets = admins.filter(a => a.id !== exceptId);
-  if (!targets.length) return true;
-  const results = await Promise.all(targets.map(a =>
-    sendNotification(a.id, type, title, body, linkType, linkId)
-  ));
-  return results.some(Boolean);
+  // RPC security definer: la clienta no puede listar admins con RLS.
+  try {
+    const r = await fetchWithTimeout(`${SB_URL}/rest/v1/rpc/notify_admins`, {
+      method: "POST", headers: sbHeaders(),
+      body: JSON.stringify({
+        p_type: type, p_title: title, p_body: body,
+        p_link_type: linkType, p_link_id: linkId,
+        p_except_admin_id: exceptId || null,
+      }),
+    }, 20000);
+    return r.ok;
+  } catch { return false; }
 };
 
 // ─── Global error logger ──────────────────────────────────────────────────────
@@ -503,17 +644,11 @@ const logError = async (errorType, errorMessage, context = "", errorStack = "") 
     const inserted = await sb.insert("error_logs", payload);
     if (!inserted) return;
 
-    // Notify all admins
-    const admins = await sb.select("admins", "?select=id");
-    if (!admins) return;
+    // Notify all admins (RPC: sin sesión no hay aviso, solo el registro)
+    if (!authSession) return;
     const who = clientName ? `${clientName}` : `Un ${userRole}`;
-    await Promise.all((admins || []).map(a =>
-      sendNotification(a.id, "error",
-        `🐛 Error en la app`,
-        `${who}: ${errorType} — ${String(errorMessage || "").slice(0, 100)}`,
-        "errors", null
-      )
-    ));
+    await notifyAllAdmins(null, "error", "🐛 Error en la app",
+      `${who}: ${errorType} — ${String(errorMessage || "").slice(0, 100)}`, "errors", null);
   } catch (e) {
     console.error("[logError] Failed to log:", e);
   }
@@ -704,7 +839,7 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
       status: c.status || "active",
       startDate: isValidDateStr(c.start_date) ? c.start_date : localToday(),
       avatar: c.avatar || initialsOf(c.name),
-      password: c.password || "",
+      authUserId: c.auth_user_id || "",
       passwordChanged: c.password_changed || false,
       service_type: c.service_type || "full",
       driveFolderId: c.drive_folder_id || "",
@@ -714,9 +849,9 @@ const mergeSupabaseIntoDb = (prev, { clients, weights, notes, clientData, checki
 
     // Also populate db.users so clients can login
     const sbUsers = sbClients
-      .filter(c => c.email && c.password)
+      .filter(c => c.email)
       .map(c => ({
-        id: c.userId, email: c.email, password: c.password,
+        id: c.userId, email: c.email,
         role: "client", name: c.name, clientId: c.id,
       }));
     // Conserva solo usuarios admin ya en sesión; los clientes salen de Supabase
@@ -1541,21 +1676,20 @@ const ClientPasswordChange = ({ client, db, setDb, onDone }) => {
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
 
     setSaving(true);
-    // Validar contra el servidor (la copia local puede estar vieja si el
-    // admin la reseteó) y patch condicional a que siga siendo esa contraseña.
-    const rows = await sb.select("clients", `?id=eq.${encodeURIComponent(client.id)}&select=password`);
-    if (!Array.isArray(rows) || !rows.length) { setSaving(false); setErr(sbErr("No se pudo comprobar tu contraseña actual")); return; }
-    if (cleanPasswordOf(rows[0].password) !== cleanPasswordOf(current)) { setSaving(false); setErr("La contraseña actual no es correcta"); return; }
-    const res = await sb.patch("clients",
-      `id=eq.${encodeURIComponent(client.id)}`,
-      { password: cleanPasswordOf(newPass), password_changed: true });
+    // Validar la actual contra Auth y cambiarla en Auth; en la ficha solo
+    // queda la marca password_changed (nunca la contraseña).
+    if (!(await authVerifyPassword(client.email, current))) {
+      setSaving(false); setErr("La contraseña actual no es correcta"); return;
+    }
+    if (!(await authUpdateOwnPassword(newPass))) {
+      setSaving(false); setErr("No se pudo guardar la contraseña"); return;
+    }
+    await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { password_changed: true });
     setSaving(false);
-    if (!res) { setErr(sbErr("No se pudo guardar la contraseña")); return; }
     updateRemembered(client.email);
     setDb(p => ({
       ...p,
-      clients: p.clients.map(c => c.id === client.id ? { ...c, password: cleanPasswordOf(newPass), passwordChanged: true } : c),
-      users: p.users.map(u => u.clientId === client.id ? { ...u, password: cleanPasswordOf(newPass) } : u),
+      clients: p.clients.map(c => c.id === client.id ? { ...c, passwordChanged: true } : c),
     }));
     setSaved(true);
     setTimeout(() => { setSaved(false); onDone(); }, 1500);
@@ -3007,17 +3141,23 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
       if (taken === null) { setErr(sbErr("No se pudo comprobar el usuario")); return; }
       if (taken) { setErr("Ese correo ya tiene un usuario"); return; }
     }
-    let query = `id=eq.${encodeURIComponent(currentUser.id)}`;
     if (password) {
-      // Validar la actual contra el servidor y parchear solo si sigue siendo esa
-      const rows = await sb.select("admins", `?id=eq.${encodeURIComponent(currentUser.id)}&select=password`);
-      if (!Array.isArray(rows) || !rows.length) { setErr(sbErr("No se pudo comprobar tu contraseña actual")); return; }
-      if (cleanPasswordOf(rows[0].password) !== cleanPasswordOf(currentPassword)) { setErr("La contraseña actual no es correcta"); return; }
-      patch.password = cleanPasswordOf(password);
+      if (!(await authVerifyPassword(initialRef.current.email, currentPassword))) {
+        setErr("La contraseña actual no es correcta"); return;
+      }
+      if (!(await authUpdateOwnPassword(password))) { setErr("No se pudo guardar la contraseña"); return; }
       patch.password_changed = true;
     }
-    const res = await sb.patch("admins", query, patch);
-    if (!res) { setErr(sbErr("No se pudo guardar")); return; }
+    if (patch.email) {
+      // El email de acceso vive en Auth: lo cambia la ruta servidor.
+      const emailRes = await requestAdminUsers({ action: "update_email", kind: "admin", id: currentUser.id, email: patch.email });
+      if (!emailRes.ok) { setErr("No se pudo cambiar el email de acceso"); return; }
+      delete patch.email;
+    }
+    if (Object.keys(patch).length) {
+      const res = await sb.patch("admins", `id=eq.${encodeURIComponent(currentUser.id)}`, patch);
+      if (!res) { setErr(sbErr("No se pudo guardar")); return; }
+    }
     const localPatch = {
       ...(patch.name ? { name: patch.name } : {}),
       ...(patch.email ? { email: patch.email } : {}),
@@ -3026,7 +3166,7 @@ const AdminSettings = ({ onBack, onChangelog, onAdmins, onPaymentSettings, isSup
     const updated = { ...currentUser, ...localPatch };
     delete updated.password;
     persistCurrentUser(updated);
-    setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? { ...u, ...localPatch, ...(password ? { password } : {}) } : u) }));
+    setDb(p => ({ ...p, users: p.users.map(u => u.id === currentUser.id ? { ...u, ...localPatch } : u) }));
     setCurrentUser(prev => ({ ...prev, ...localPatch }));
     if (patch.email) updateRemembered(cleanEmail);
     initialRef.current = { name: name.trim(), email: cleanEmail };
@@ -3137,7 +3277,7 @@ const AdminErrors = ({ onBack }) => {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?id=eq.${encodeURIComponent(id)}`, {
         method: "PATCH",
-        headers: { ...SB_H, "Prefer": "return=minimal" },
+        headers: { ...sbHeaders(), "Prefer": "return=minimal" },
         body: JSON.stringify({ resolved: true }),
       });
       if (!r.ok) { sb._fail("error_logs", r.status, await r.text()); return alert(sbErr("No se pudo marcar como resuelto")); }
@@ -3158,7 +3298,7 @@ const AdminErrors = ({ onBack }) => {
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/error_logs?resolved=eq.true`, {
         method: "DELETE",
-        headers: SB_H,
+        headers: sbHeaders(),
       });
       if (!r.ok) { sb._fail("error_logs", r.status, await r.text()); return alert(sbErr("No se pudieron eliminar los errores")); }
       await load();
@@ -4539,7 +4679,7 @@ const AdminManagement = ({ onBack }) => {
   const load = async () => {
     setLoading(true);
     // Sin traer contraseñas: la lista nunca las muestra
-    const rows = await sb.selectAll("admins", "?select=id,name,email,role,password_changed,created_at&order=created_at,id");
+    const rows = await sb.selectAll("admins", "?select=id,name,email,role,password_changed,auth_user_id,created_at&order=created_at,id");
     if (!Array.isArray(rows)) { setLoadError(true); setLoading(false); return; }
     setLoadError(false);
     setAdmins(rows);
@@ -4562,12 +4702,12 @@ const AdminManagement = ({ onBack }) => {
     if (taken === null) { setCreating(false); return alert(sbErr("No se pudo comprobar el usuario")); }
     if (taken) { setCreating(false); return alert("Ese correo ya tiene un usuario"); }
     const id = newId("admin-");
-    const newAdmin = { id, name: name.trim(), email: cleanEmail, password: cleanPassword, role: "admin", created_by: currentUser.id };
-    const res = await sb.insert("admins", newAdmin);
+    const newAdmin = { id, name: name.trim(), email: cleanEmail, role: "admin", created_by: currentUser.id };
+    const created = await requestAdminUsers({ action: "create_admin", admin: newAdmin, password: cleanPassword });
     setCreating(false);
-    if (!res) return alert(sbErr("No se pudo crear el usuario"));
-    const savedEmail = cleanEmailOf(res[0]?.email) || cleanEmail;
-    const savedPassword = cleanPasswordOf(res[0]?.password) || cleanPassword;
+    if (!created.ok) return alert("No se pudo crear el usuario");
+    const savedEmail = cleanEmailOf(created.row?.email) || cleanEmail;
+    const savedPassword = cleanPassword;
     setAdmins(p => [...p, { id, name: newAdmin.name, email: savedEmail, role: "admin", password_changed: false }]);
     let emailResult = null;
     if (sendEmail) emailResult = await requestAccessEmail({ name: newAdmin.name, email: savedEmail, password: savedPassword });
@@ -4581,8 +4721,10 @@ const AdminManagement = ({ onBack }) => {
   const remove = async (id) => {
     if (id === currentUser.id) return alert("No puedes eliminarte a ti mismo");
     if (!confirm("¿Eliminar este administrador?")) return;
+    const target = admins.find(a => a.id === id);
     const ok = await sb.remove("admins", "id", id);
     if (!ok) return alert(sbErr("No se pudo eliminar"));
+    if (target?.auth_user_id) await requestAdminUsers({ action: "delete_auth_user", kind: "admin", id, authUserId: target.auth_user_id });
     setAdmins(p => p.filter(a => a.id !== id));
     loadAdmins(); // contexto admins al día tras borrar
   };
@@ -4660,11 +4802,13 @@ const AdminManagement = ({ onBack }) => {
                 <button onClick={async () => {
                   if (!confirm(`¿Resetear la contraseña de ${a.name}? La actual dejará de funcionar.`)) return;
                   const pwd = genPassword();
-                  const res = await sb.patch("admins", `id=eq.${encodeURIComponent(a.id)}`, { password: pwd, password_changed: false });
-                  if (!res) return alert(sbErr("No se pudo cambiar la contraseña"));
+                  const res = await requestAdminUsers({ action: "reset_password", kind: "admin", id: a.id, password: pwd });
+                  if (!res.ok) return alert(res.error === "sin_email"
+                    ? "Este admin no tiene email válido: ponle uno antes de resetear."
+                    : "No se pudo cambiar la contraseña");
                   setAdmins(p => p.map(x => x.id === a.id ? { ...x, password_changed: false } : x));
                   setCopiedAccess(false);
-                  setAccessInfo({ name: a.name, email: cleanEmailOf(res[0]?.email) || cleanEmailOf(a.email), password: cleanPasswordOf(res[0]?.password) || pwd, emailResult: null, title: "✅ Contraseña reseteada" });
+                  setAccessInfo({ name: a.name, email: cleanEmailOf(res.email) || cleanEmailOf(a.email), password: pwd, emailResult: null, title: "✅ Contraseña reseteada" });
                 }}
                   style={{ background: t.accentAlpha, border: `1px solid rgba(229,140,196,0.3)`, borderRadius: 8, minWidth: 36, minHeight: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: t.accent, fontSize: 14 }}>
                   🔄
@@ -4896,12 +5040,12 @@ const AdminOnboarding = ({ onDone }) => {
     if (cleanPasswordOf(newPass) !== cleanPasswordOf(newPass2)) { setErr("Las contraseñas no coinciden"); return; }
     if (newPass.length < 6) { setErr("Mínimo 6 caracteres"); return; }
     setSaving(true);
-    // Patch SOLO de la contraseña y condicional a que siga sin cambiar
-    // (si otro admin la reseteó/cambió mientras tanto, no pisarla).
-    const res = await sb.patch("admins",
+    if (!(await authUpdateOwnPassword(newPass))) {
+      setSaving(false); setErr("No se pudo guardar la contraseña. Cierra sesión y vuelve a entrar."); return;
+    }
+    await sb.patch("admins",
       `id=eq.${encodeURIComponent(currentUser.id)}&password_changed=eq.false`,
-      { password: cleanPasswordOf(newPass), password_changed: true });
-    if (!res) { setSaving(false); setErr(sbErr("No se pudo guardar la contraseña. Si ya se cambió en otro sitio, cierra sesión y vuelve a entrar.")); return; }
+      { password_changed: true });
     const updated = { ...currentUser, passwordChanged: true };
     delete updated.password;
     persistCurrentUser(updated);
@@ -5020,11 +5164,15 @@ const AdminApp = () => {
     done.push("archivos");
 
     // 4) La ficha, lo ultimo
+    const authUserId = db.clients.find(c => c.id === id)?.authUserId || "";
     const ok = await sb.remove("clients", "id", id);
     if (!ok) {
       alert(`⚠️ Se borraron sus datos (${done.join(", ")}), pero no se pudo borrar su ficha. La clienta sigue apareciendo sin datos: vuelve a intentar eliminarla.`);
       return;
     }
+    // Y su usuario Auth, para que no pueda seguir entrando (best effort:
+    // sin ficha, fetchProfile ya no le deja pasar aunque esto falle).
+    if (authUserId) await requestAdminUsers({ action: "delete_auth_user", kind: "client", id, authUserId });
     setDb(p => {
       const next = { ...p };
       next.clients = p.clients.filter(c => c.id !== id);
@@ -5659,8 +5807,15 @@ const AEditProfile = ({ client, db, setDb }) => {
       if (taken === null) return alert(sbErr("No se pudo comprobar el usuario"));
       if (taken) return alert("Ese correo ya tiene un usuario");
     }
-    const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, patch);
-    if (!res) return alert(sbErr("No se pudo guardar"));
+    if (patch.email) {
+      const emailRes = await requestAdminUsers({ action: "update_email", kind: "client", id: client.id, email: patch.email });
+      if (!emailRes.ok) return alert("No se pudo cambiar el email de acceso");
+      delete patch.email;
+    }
+    if (Object.keys(patch).length) {
+      const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, patch);
+      if (!res) return alert(sbErr("No se pudo guardar"));
+    }
     initialRef.current = { ...initialRef.current, ...localPatch };
     setDb(p=>({...p,
       clients:p.clients.map(c=>c.id===client.id?{...c,...localPatch}:c),
@@ -5676,16 +5831,19 @@ const AEditProfile = ({ client, db, setDb }) => {
     if (!confirm(`¿Resetear la contraseña de ${client.name}? La actual dejará de funcionar.`)) return;
     setResetting(true);
     const pwd = genPassword();
-    const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, { password: pwd, password_changed: false });
-    if (!res) { setResetting(false); return alert(sbErr("No se pudo cambiar la contraseña")); }
-    const savedPwd = cleanPasswordOf(res[0]?.password) || pwd;
-    setNewPassword(savedPwd);
+    const res = await requestAdminUsers({ action: "reset_password", kind: "client", id: client.id, password: pwd });
+    if (!res.ok) {
+      setResetting(false);
+      return alert(res.error === "sin_email"
+        ? "Esta clienta no tiene email válido: ponle uno en su ficha antes de resetear."
+        : "No se pudo cambiar la contraseña");
+    }
+    setNewPassword(pwd);
     setResetDone(true);
     setCopied(false);
     setEmailStatus(null);
     setDb(p => ({ ...p,
-      clients: p.clients.map(c => c.id === client.id ? { ...c, password: savedPwd, passwordChanged: false } : c),
-      users: p.users.map(u => u.clientId === client.id ? { ...u, password: savedPwd } : u),
+      clients: p.clients.map(c => c.id === client.id ? { ...c, passwordChanged: false } : c),
     }));
     // Opción marcada: intentar enviarle usuario + nueva contraseña por email.
     // Sin proveedor configurado, el estado lo dice y queda el mailto manual.
@@ -5890,7 +6048,7 @@ const AEditRoutine = ({ client, routine: init, db, setDb, templateMode = false, 
         body: file,
       }, 120000);
       if (!res.ok) { const errText = await res.text(); throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`); }
-      const pdfUrl = `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
+      const pdfUrl = (await signOneStoragePath(path)) || path;
       const oldUrl = savedRoutineRef.current?.pdf_url || r.pdf_url;
       const ok = await persistRoutinePdf({ pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
       if (!ok) { await deleteStoragePath(path); return; } // no dejar huérfano el recién subido
@@ -6509,7 +6667,7 @@ const AEditDiet = ({ client, diet: init, setDb }) => {
         const errText = await res.text();
         throw new Error(`Storage ${res.status}: ${errText.slice(0, 200)}`);
       }
-      const pdfUrl = `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
+      const pdfUrl = (await signOneStoragePath(path)) || path;
       const oldUrl = savedDietRef.current?.pdf_url || d.pdf_url;
       const ok = await persistDietPdf({ pdf_url: pdfUrl, pdf_name: file.name, pdf_uploaded_at: new Date().toISOString() });
       if (!ok) { await deleteStoragePath(path); return; }
@@ -6756,23 +6914,24 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
     const id=newId("c-"), uid=newId("u-");
     const startDate = localToday();
     const avatar = initialsOf(f.name);
-    const res = await sb.insert("clients", {
-      id, user_id: uid, name: f.name.trim(), email: cleanEmail,
-      phone: prefilled?.phone || null,
-      password: cleanPassword, password_changed: false,
-      status: "active", start_date: startDate, avatar,
-      service_type: f.service_type || "full",
+    const created = await requestAdminUsers({
+      action: "create_client",
+      password: cleanPassword,
+      client: {
+        id, user_id: uid, name: f.name.trim(), email: cleanEmail,
+        phone: prefilled?.phone || null,
+        status: "active", start_date: startDate, avatar,
+        service_type: f.service_type || "full",
+      },
     });
     setCreating(false);
-    if (!res) return alert(sbErr("No se pudo crear a la clienta"));
-    // Lo que se muestra/envía es lo que devolvió la base de datos al guardar,
-    // nunca una copia anterior del formulario.
-    const savedEmail = cleanEmailOf(res[0]?.email) || cleanEmail;
-    const savedPassword = cleanPasswordOf(res[0]?.password) || cleanPassword;
+    if (!created.ok) return alert("No se pudo crear a la clienta");
+    const savedEmail = cleanEmailOf(created.row?.email) || cleanEmail;
+    const savedPassword = cleanPassword;
     setDb(p=>({
       ...p,
-      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name.trim(),email:savedEmail,password:savedPassword,phone:prefilled?.phone||"",age:0,height:0,goal:"",personalNotes:"",injuries:"",service_type:f.service_type}],
-      users:[...p.users,{id:uid,email:savedEmail,password:savedPassword,role:"client",name:f.name.trim(),clientId:id}],
+      clients:[...p.clients,{id,userId:uid,avatar,status:"active",startDate,name:f.name.trim(),email:savedEmail,authUserId:created.row?.auth_user_id||"",phone:prefilled?.phone||"",age:0,height:0,goal:"",personalNotes:"",injuries:"",service_type:f.service_type}],
+      users:[...p.users,{id:uid,email:savedEmail,role:"client",name:f.name.trim(),clientId:id}],
       weightHistory:{ ...p.weightHistory, [id]: [] },
       coachNotes:{ ...p.coachNotes, [id]: [] },
     }));
@@ -7298,6 +7457,9 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
     // vacias = null, nunca 0.
     const age = f.age === "" || f.age == null ? null : parseNum(f.age);
     const height = f.height === "" || f.height == null ? null : parseNum(f.height);
+    if (cleanNewPass && !(await authUpdateOwnPassword(cleanNewPass))) {
+      setSaving(false); return alert("No se pudo guardar la nueva contraseña");
+    }
     const res = await sb.patch("clients", `id=eq.${encodeURIComponent(client.id)}`, {
       phone: f.phone || null,
       age,
@@ -7306,7 +7468,7 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
       goal: String(f.goal).trim(),
       personal_notes: f.personalNotes || null,
       injuries: f.injuries || null,
-      ...(cleanNewPass ? { password: cleanNewPass, password_changed: true } : {}),
+      ...(cleanNewPass ? { password_changed: true } : {}),
     });
     setSaving(false);
     if (!res) return alert(sbErr("No se pudo guardar tu perfil"));
@@ -7316,11 +7478,8 @@ const ClientOnboarding = ({ client, db, setDb, onDone }) => {
       clients: p.clients.map(c => c.id === client.id ? {
         ...c, phone: f.phone, age, height, gender: f.gender,
         goal: String(f.goal).trim(), personalNotes: f.personalNotes, injuries: f.injuries,
-        ...(cleanNewPass ? { password: cleanNewPass, passwordChanged: true } : {}),
+        ...(cleanNewPass ? { passwordChanged: true } : {}),
       } : c),
-      users: cleanNewPass
-        ? p.users.map(u => u.clientId === client.id ? { ...u, password: cleanNewPass } : u)
-        : p.users,
     }));
     onDone();
   };
@@ -7730,7 +7889,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
           body: blob,
         }, 60000);
         if (res.ok) {
-          return `${SB_URL}/storage/v1/object/public/checkin-photos/${path}`;
+          return (await signOneStoragePath(path)) || path;
         }
         const errText = await res.text();
         lastError = `Status ${res.status}: ${errText}`;
@@ -8753,6 +8912,25 @@ export default function App() {
       ]);
       if (seq !== loadSeqRef.current) return true; // carga obsoleta: otra más nueva manda
       if (![clients, weights, notes, clientData, checkins, subscriptions].every(Array.isArray)) throw new Error(sbErr("No se pudo cargar la base de datos completa"));
+      // Bucket privado: firmar fotos de check-in y PDFs de dieta/rutina.
+      // En BD puede quedar la URL pública antigua o una firmada caducada;
+      // se extrae la ruta y se firma de nuevo (vale 1 h, se renueva al cargar).
+      const pathsToSign = [];
+      checkins.forEach(r => [r.photo_url, r.photo_url_side, r.photo_url_back]
+        .forEach(u => { const path = storagePathOf(u); if (path) pathsToSign.push(path); }));
+      clientData.forEach(cd => [cd.diet_json?.pdf_url, cd.routine_json?.pdf_url]
+        .forEach(u => { const path = storagePathOf(u); if (path) pathsToSign.push(path); }));
+      const signed = await signStoragePaths(pathsToSign);
+      const swap = u => { const path = storagePathOf(u); return (path && signed[path]) || u; };
+      checkins.forEach(r => {
+        r.photo_url = swap(r.photo_url);
+        r.photo_url_side = swap(r.photo_url_side);
+        r.photo_url_back = swap(r.photo_url_back);
+      });
+      clientData.forEach(cd => {
+        if (cd.diet_json?.pdf_url) cd.diet_json = { ...cd.diet_json, pdf_url: swap(cd.diet_json.pdf_url) };
+        if (cd.routine_json?.pdf_url) cd.routine_json = { ...cd.routine_json, pdf_url: swap(cd.routine_json.pdf_url) };
+      });
       setDb(prev => mergeSupabaseIntoDb(prev, { clients, weights, notes, clientData, checkins }));
       setSubscriptions(subscriptions);
       // Secundarias en paralelo: si fallan, banner, pero no bloquean la entrada
@@ -8773,9 +8951,29 @@ export default function App() {
     }
   }, [loadCustomExercises, loadAdmins, currentUser]);
 
-  // Initial load on mount
+  // Perfil (admin o clienta) enlazado al usuario Auth de la sesión.
+  const fetchProfile = useCallback(async () => {
+    const uid = authSession?.user?.id;
+    if (!uid) return null;
+    const adminRows = await sb.select("admins",
+      `?auth_user_id=eq.${encodeURIComponent(uid)}&select=id,name,email,role,password_changed`);
+    if (Array.isArray(adminRows) && adminRows[0]) {
+      const a = adminRows[0];
+      return { id: a.id, email: a.email, role: a.role, name: a.name, passwordChanged: a.password_changed || false };
+    }
+    const clientRows = await sb.select("clients",
+      `?auth_user_id=eq.${encodeURIComponent(uid)}&select=id,user_id,name,email,status`);
+    if (Array.isArray(clientRows) && clientRows[0]) {
+      const c = clientRows[0];
+      if (c.status && c.status !== "active") return "inactive";
+      return { id: c.user_id || c.id, email: c.email, role: "client", name: c.name, clientId: c.id };
+    }
+    return null;
+  }, []);
+
+  // Arranque: sin sesión NO se carga ningún dato (solo pantalla de login).
+  // Con sesión guardada se restaura, se carga y se entra directo.
   useEffect(() => {
-    // Migracion: si gf_currentUser guardaba la contraseña, reescribir sin ella
     try {
       const raw = localStorage.getItem("gf_currentUser");
       if (raw) {
@@ -8784,77 +8982,58 @@ export default function App() {
       }
     } catch {}
     const init = async () => {
-      const ok = await loadFromSupabase();
-      if (ok) setAppReady(true); // si falla, se queda la pantalla de error con Reintentar
+      if (!(await ensureFreshSession())) { setAppReady(true); return; }
+      const profile = await fetchProfile();
+      if (!profile || profile === "inactive") {
+        clearAuthSession();
+        setAppReady(true);
+        return;
+      }
+      const ok = await loadFromSupabase(profile);
+      if (ok) {
+        persistCurrentUser(profile);
+        setCurrentUser(profile);
+      }
+      setAppReady(true);
     };
     init();
   }, []);
 
-  // Devuelve true, false (credenciales), "blocked", "inactive" o "network".
-  // "network" = no se pudo comprobar (sb.select null): no cuenta como fallo
-  // ni debe borrar el usuario recordado.
+  // Devuelve true, false (credenciales), "inactive" o "network".
+  // El límite de intentos lo pone Supabase Auth (ya no login_attempts).
   const login = useCallback(async (rawEmail, rawPassword) => {
     const email = cleanEmailOf(rawEmail);
     const password = cleanPasswordOf(rawPassword);
     if (!email || !password) return false;
-    const emailPattern = ilikePattern(email);
-    // ── Brute force: 5 fallos seguidos en 15 min, contando solo los
-    // posteriores al ultimo acceso correcto ──────────────────────────────
-    const since = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const attempts = await sb.select("login_attempts",
-      `?email=ilike.${encodeURIComponent(emailPattern)}&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&select=success,created_at`);
-    if (!Array.isArray(attempts)) return "network";
-    let recentFails = 0;
-    for (const a of attempts) {
-      if (a.success) break;
-      recentFails++;
-    }
-    if (recentFails >= 5) return "blocked";
-
-    // Buscar por email y comparar la contraseña en cliente: nunca viaja en
-    // la query string. Siempre revalidar contra Supabase.
-    const adminRows = await sb.select("admins", `?email=ilike.${encodeURIComponent(emailPattern)}`);
-    if (!Array.isArray(adminRows)) return "network";
-    const a = adminRows.find(x => cleanPasswordOf(x.password) === password);
-    if (a) {
-      const adminUser = { id: a.id, email: a.email, role: a.role, name: a.name, passwordChanged: a.password_changed || false };
-      setDb(p => ({ ...p, users: p.users.find(u => u.id === a.id) ? p.users : [...p.users, { ...adminUser, password: a.password }] }));
-      await sb.insert("login_attempts", { email, success: true });
-      // Entrar solo cuando los datos han cargado (si no, ClientApp/AdminApp
-      // verian una BD vacia y podrian expulsar)
-      const loaded = await loadFromSupabase(adminUser);
-      if (!loaded) return "network";
-      adminSessionCreds = { email: a.email, password };
-      persistCurrentUser(adminUser);
-      setCurrentUser(adminUser);
-      return true;
-    }
-
-    const clientRows = await sb.select("clients", `?email=ilike.${encodeURIComponent(emailPattern)}`);
-    if (!Array.isArray(clientRows)) return "network";
-    const c = clientRows.find(x => cleanPasswordOf(x.password) === password);
-    if (c) {
-      if (c.status && c.status !== "active") return "inactive";
-      const clientUser = {
-        id: c.user_id || c.id, email: c.email,
-        role: "client", name: c.name, clientId: c.id,
-      };
-      setDb(p => ({ ...p, users: p.users.find(u => u.id === clientUser.id) ? p.users : [...p.users, { ...clientUser, password: c.password }] }));
-      await sb.insert("login_attempts", { email, success: true });
-      const loaded = await loadFromSupabase(clientUser);
-      if (!loaded) return "network";
-      persistCurrentUser(clientUser);
-      setCurrentUser(clientUser);
-      return true;
-    }
-
-    // Credenciales incorrectas (comprobado): registrar el fallo
-    await sb.insert("login_attempts", { email, success: false });
-    return false;
-  }, [loadFromSupabase]);
+    let r;
+    try {
+      r = await fetchWithTimeout(`${SB_URL}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: { "apikey": SB_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      }, 20000);
+    } catch { return "network"; }
+    if (r.status === 400 || r.status === 401) return false;
+    if (!r.ok) return "network";
+    const data = await r.json().catch(() => null);
+    if (!saveAuthSession(data)) return "network";
+    const profile = await fetchProfile();
+    if (profile === "inactive") { clearAuthSession(); return "inactive"; }
+    if (!profile) { clearAuthSession(); return false; }
+    // Entrar solo cuando los datos han cargado (si no, ClientApp/AdminApp
+    // verían una BD vacía y podrían expulsar)
+    const loaded = await loadFromSupabase(profile);
+    if (!loaded) return "network";
+    persistCurrentUser(profile);
+    setCurrentUser(profile);
+    return true;
+  }, [loadFromSupabase, fetchProfile]);
 
   const logout = useCallback(() => {
-    adminSessionCreds = null;
+    if (authSession) {
+      fetchWithTimeout(`${SB_URL}/auth/v1/logout`, { method: "POST", headers: sbHeaders() }, 10000).catch(() => {});
+    }
+    clearAuthSession();
     try {
       localStorage.removeItem("gf_currentUser");
       localStorage.removeItem("gf_rememberMe");
@@ -8864,6 +9043,7 @@ export default function App() {
         .forEach(k => localStorage.removeItem(k));
     } catch {}
     setCurrentUser(null);
+    setDb(structuredClone(INITIAL_DB));
   }, []);
 
   const ctxValue = useMemo(() => ({ currentUser, setCurrentUser, db, setDb, login, logout, syncing, loadFromSupabase, loadError, secondaryErrors, customExercises, loadCustomExercises, subscriptions, setSubscriptions, admins, loadAdmins }),

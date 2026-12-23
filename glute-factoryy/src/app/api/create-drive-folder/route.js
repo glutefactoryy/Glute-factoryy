@@ -24,14 +24,15 @@
 //  3. Idempotente: si ya hay carpeta con ese nombre (sin acentos/mayúsculas/
 //     espacios extra) en CLIENTAS, devuelve esa y no crea duplicada.
 //  4. Límite por admin/IP. Nunca se registran secretos ni contraseñas.
-import { createSign, timingSafeEqual } from "node:crypto";
+import { createSign } from "node:crypto";
+import { verifyAdmin } from "../../../lib/supabase-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const SB_URL = process.env.SUPABASE_URL || "https://ndaryiybcfgcqrypmpkk.supabase.co";
-const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
-  || process.env.SUPABASE_PUBLISHABLE_KEY
+// Sin service_role: clave publicable + JWT del admin reenviado (RLS decide).
+const SB_KEY = process.env.SUPABASE_PUBLISHABLE_KEY
   || "sb_publishable_Kl5tM_Lsi9BR7cYCL0DigA_S16rNYn2";
 // Carpeta CLIENTAS actual (GLUTEFACTORYY > CLIENTAS). No es un secreto:
 // sin credenciales de Google no da acceso a nada.
@@ -48,15 +49,10 @@ const folderNameOf = name => String(name || "").trim().replace(/\s+/g, " ").toUp
 const normFolder = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
   .trim().toLowerCase().replace(/\s+/g, " ");
 
-const safeEqual = (a, b) => {
-  const ba = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-};
 
-async function sbSelect(table, query) {
+async function sbSelect(table, query, token) {
   const r = await fetch(`${SB_URL}/rest/v1/${table}${query}`, {
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` },
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
   });
@@ -67,12 +63,12 @@ async function sbSelect(table, query) {
 
 // Guarda el enlace en la ficha. Si las columnas aún no existen (falta la
 // migración SQL), devuelve false sin romper la creación de la carpeta.
-async function sbSaveFolderLink(table, id, folderId, folderUrl) {
+async function sbSaveFolderLink(table, id, folderId, folderUrl, token) {
   try {
     const r = await fetch(`${SB_URL}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: {
-        apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`,
+        apikey: SB_KEY, Authorization: `Bearer ${token}`,
         "Content-Type": "application/json", Prefer: "return=minimal",
       },
       body: JSON.stringify({ drive_folder_id: folderId, drive_folder_url: folderUrl }),
@@ -179,15 +175,10 @@ export async function POST(req) {
   try { body = await req.json(); } catch { return json(400, { ok: false }); }
   const clientId = String(body?.clientId || "").trim();
   const email = cleanEmail(body?.email);
-  const adminEmail = cleanEmail(body?.adminEmail);
-  const adminPassword = cleanPassword(body?.adminPassword);
-  if ((!clientId && !email) || !adminEmail || !adminPassword) return json(400, { ok: false });
+  if (!clientId && !email) return json(400, { ok: false });
 
-  // 1) Admin válido, verificado en servidor contra la BD.
-  const admins = await sbSelect("admins",
-    `?email=ilike.${encodeURIComponent(ilikePattern(adminEmail))}&select=id,name,email,password`);
-  if (!admins) return json(502, { ok: false });
-  const admin = admins.find(a => safeEqual(cleanPassword(a.password), adminPassword));
+  // 1) Admin válido por su JWT de Supabase Auth (tabla admins).
+  const admin = await verifyAdmin(req);
   if (!admin) return json(401, { ok: false });
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
@@ -198,15 +189,15 @@ export async function POST(req) {
   let table = "clients";
   if (clientId) {
     const rows = await sbSelect("clients",
-      `?id=eq.${encodeURIComponent(clientId)}&select=id,name,email`);
+      `?id=eq.${encodeURIComponent(clientId)}&select=id,name,email`, admin.token);
     if (!rows) return json(502, { ok: false });
     target = rows[0] || null;
   }
   if (!target && email) {
     const pat = encodeURIComponent(ilikePattern(email));
     const [clients, adminTargets] = await Promise.all([
-      sbSelect("clients", `?email=ilike.${pat}&select=id,name,email`),
-      sbSelect("admins", `?email=ilike.${pat}&select=id,name,email`),
+      sbSelect("clients", `?email=ilike.${pat}&select=id,name,email`, admin.token),
+      sbSelect("admins", `?email=ilike.${pat}&select=id,name,email`, admin.token),
     ]);
     if (!clients || !adminTargets) return json(502, { ok: false });
     target = clients.find(u => cleanEmail(u.email) === email) || null;
@@ -266,7 +257,7 @@ export async function POST(req) {
     }
 
     const folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
-    const linked = await sbSaveFolderLink(table, target.id, folder.id, folderUrl);
+    const linked = await sbSaveFolderLink(table, target.id, folder.id, folderUrl, admin.token);
     return json(200, {
       ok: true,
       folderId: folder.id,

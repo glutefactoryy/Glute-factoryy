@@ -17,16 +17,15 @@
 //  3. Límite de envíos por admin/IP (memoria de instancia, best effort).
 // Nunca se registra ninguna contraseña en logs.
 import nodemailer from "nodemailer";
-import { timingSafeEqual } from "node:crypto";
+import { verifyAdmin } from "../../../lib/supabase-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const SB_URL = process.env.SUPABASE_URL || "https://ndaryiybcfgcqrypmpkk.supabase.co";
-// Clave publicable (ya viaja en el frontend); NO es un secreto. Si algún día
-// se activa RLS, poner aquí la service role SOLO en variables de Vercel.
-const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
-  || process.env.SUPABASE_PUBLISHABLE_KEY
+// Clave publicable (ya viaja en el frontend); NO es un secreto.
+// Sin service_role: clave publicable + JWT del admin reenviado (RLS decide).
+const SB_KEY = process.env.SUPABASE_PUBLISHABLE_KEY
   || "sb_publishable_Kl5tM_Lsi9BR7cYCL0DigA_S16rNYn2";
 
 const cleanEmail = v => String(v || "").trim().toLowerCase();
@@ -34,15 +33,10 @@ const cleanPassword = v => String(v || "").trim();
 const ilikePattern = v => String(v || "").replace(/[%_\\]/g, "\\$&");
 const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
-const safeEqual = (a, b) => {
-  const ba = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-};
 
-async function sbSelect(table, query) {
+async function sbSelect(table, query, token) {
   const r = await fetch(`${SB_URL}/rest/v1/${table}${query}`, {
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` },
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
   });
@@ -82,29 +76,25 @@ export async function POST(req) {
   try { body = await req.json(); } catch { return json(400, { ok: false }); }
   const email = cleanEmail(body?.email);
   const password = cleanPassword(body?.password);
-  const adminEmail = cleanEmail(body?.adminEmail);
-  const adminPassword = cleanPassword(body?.adminPassword);
-  if (!isEmail(email) || !password || !adminEmail || !adminPassword) return json(400, { ok: false });
+  if (!isEmail(email) || !password) return json(400, { ok: false });
 
-  // 1) Admin válido, verificado en servidor contra la BD.
-  const admins = await sbSelect("admins",
-    `?email=ilike.${encodeURIComponent(ilikePattern(adminEmail))}&select=id,name,email,password`);
-  if (!admins) return json(502, { ok: false });
-  const admin = admins.find(a => safeEqual(cleanPassword(a.password), adminPassword));
+  // 1) Admin válido por su JWT de Supabase Auth (tabla admins).
+  const admin = await verifyAdmin(req);
   if (!admin) return json(401, { ok: false });
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
   if (rateLimited(`${admin.id}:${ip}`)) return json(429, { ok: false });
 
-  // 2) Destinataria real y contraseña idéntica a la guardada (contenido fijo).
+  // 2) Destinataria real en clients/admins (contenido fijo, sin texto libre).
+  // La contraseña enviada es la que el admin acaba de crear/resetear en Auth;
+  // ya no existe copia en texto plano contra la que compararla.
   const pat = encodeURIComponent(ilikePattern(email));
   const [clients, adminTargets] = await Promise.all([
-    sbSelect("clients", `?email=ilike.${pat}&select=id,name,email,password`),
-    sbSelect("admins", `?email=ilike.${pat}&select=id,name,email,password`),
+    sbSelect("clients", `?email=ilike.${pat}&select=id,name,email`, admin.token),
+    sbSelect("admins", `?email=ilike.${pat}&select=id,name,email`, admin.token),
   ]);
   if (!clients || !adminTargets) return json(502, { ok: false });
-  const target = [...clients, ...adminTargets]
-    .find(u => cleanEmail(u.email) === email && safeEqual(cleanPassword(u.password), password));
+  const target = [...clients, ...adminTargets].find(u => cleanEmail(u.email) === email);
   if (!target) return json(403, { ok: false });
 
   const name = String(target.name || "").trim();

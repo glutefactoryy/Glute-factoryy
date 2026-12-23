@@ -7,15 +7,16 @@
 // Mismo patrón de seguridad que /api/create-drive-folder: admin verificado
 // contra `admins`, datos leídos de la BD en servidor, credenciales Google
 // solo en variables de Vercel, límite por admin/IP, sin secretos en logs.
-import { createSign, timingSafeEqual } from "node:crypto";
+import { createSign } from "node:crypto";
+import { verifyAdmin } from "../../../lib/supabase-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const SB_URL = process.env.SUPABASE_URL || "https://ndaryiybcfgcqrypmpkk.supabase.co";
-const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
-  || process.env.SUPABASE_PUBLISHABLE_KEY
+// Sin service_role: clave publicable + JWT del admin reenviado (RLS decide).
+const SB_KEY = process.env.SUPABASE_PUBLISHABLE_KEY
   || "sb_publishable_Kl5tM_Lsi9BR7cYCL0DigA_S16rNYn2";
 const DEFAULT_CLIENTAS_ID = "1yHRhKxP-5GjFNyoi3CL3hzUJFaGRm9dZ";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
@@ -26,15 +27,10 @@ const ilikePattern = v => String(v || "").replace(/[%_\\]/g, "\\$&");
 const folderNameOf = name => String(name || "").trim().replace(/\s+/g, " ").toUpperCase();
 const normFolder = v => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
   .trim().toLowerCase().replace(/\s+/g, " ");
-const safeEqual = (a, b) => {
-  const ba = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
-};
 
-async function sbSelect(table, query) {
+async function sbSelect(table, query, token) {
   const r = await fetch(`${SB_URL}/rest/v1/${table}${query}`, {
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` },
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
   });
@@ -303,10 +299,24 @@ function reportLines(client, ci) {
   return { lines, week, date: fmtDate(r.date || ci.saved_at) };
 }
 
-async function fetchPhoto(url, label, index) {
+async function fetchPhoto(url, label, index, token) {
   if (!url) return null;
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    // Bucket privado: extraer la ruta y leerla con la clave de servidor
+    // (JWT del admin, política Storage admin_all). URL externa: no se sigue.
+    let target = null;
+    for (const marker of ["/storage/v1/object/public/checkin-photos/", "/storage/v1/object/sign/checkin-photos/", "/storage/v1/object/checkin-photos/"]) {
+      const idx = String(url).indexOf(marker);
+      if (idx >= 0) { target = `${SB_URL}/storage/v1/object/checkin-photos/${String(url).slice(idx + marker.length).split("?")[0]}`; break; }
+    }
+    if (!target && !/^https?:\/\//i.test(String(url))) {
+      target = `${SB_URL}/storage/v1/object/checkin-photos/${String(url).split("/").map(encodeURIComponent).join("/")}`;
+    }
+    if (!target) return null;
+    const r = await fetch(target, {
+      headers: { apikey: SB_KEY, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20000),
+    });
     if (!r.ok) return null;
     const data = Buffer.from(await r.arrayBuffer());
     if (data.length > 8 * 1024 * 1024) return null;
@@ -380,22 +390,18 @@ export async function POST(req) {
   try { body = await req.json(); } catch { return json(400, { ok: false }); }
   const clientId = String(body?.clientId || "").trim();
   const weekNumber = String(body?.weekNumber || "").trim();
-  const adminEmail = cleanEmail(body?.adminEmail);
-  const adminPassword = cleanPassword(body?.adminPassword);
-  if (!clientId || !weekNumber || !adminEmail || !adminPassword) return json(400, { ok: false });
+  if (!clientId || !weekNumber) return json(400, { ok: false });
 
-  const admins = await sbSelect("admins",
-    `?email=ilike.${encodeURIComponent(ilikePattern(adminEmail))}&select=id,name,email,password`);
-  if (!admins) return json(502, { ok: false });
-  const admin = admins.find(a => safeEqual(cleanPassword(a.password), adminPassword));
+  // Admin válido por su JWT de Supabase Auth (tabla admins).
+  const admin = await verifyAdmin(req);
   if (!admin) return json(401, { ok: false });
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
   if (rateLimited(`${admin.id}:${ip}`)) return json(429, { ok: false });
 
   const [clients, checkins] = await Promise.all([
-    sbSelect("clients", `?id=eq.${encodeURIComponent(clientId)}&select=id,name,email`),
-    sbSelect("checkins", `?client_id=eq.${encodeURIComponent(clientId)}&week_number=eq.${encodeURIComponent(weekNumber)}&select=*`),
+    sbSelect("clients", `?id=eq.${encodeURIComponent(clientId)}&select=id,name,email`, admin.token),
+    sbSelect("checkins", `?client_id=eq.${encodeURIComponent(clientId)}&week_number=eq.${encodeURIComponent(weekNumber)}&select=*`, admin.token),
   ]);
   if (!clients || !checkins) return json(502, { ok: false });
   const client = clients[0];
@@ -409,7 +415,7 @@ export async function POST(req) {
       [ci.photo_url_side, "Foto perfil"],
       [ci.photo_url_back, "Foto espalda"],
     ];
-    const photos = (await Promise.all(photoSpecs.map(([url, label], i) => fetchPhoto(url, label, i))))
+    const photos = (await Promise.all(photoSpecs.map(([url, label], i) => fetchPhoto(url, label, i, admin.token))))
       .filter(Boolean);
     const pdf = buildPdf({ title: `Reporte - ${client.name}`, lines, photos });
     const fileName = `Reporte ${date.replace(/\//g, "-")} semana ${week}${weekNumber.includes("#") ? " extra" : ""}.pdf`;
