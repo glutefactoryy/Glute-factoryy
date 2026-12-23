@@ -33,6 +33,11 @@ alter table public.clients add column if not exists auth_user_id uuid references
 create unique index if not exists admins_auth_user_id_key  on public.admins  (auth_user_id) where auth_user_id is not null;
 create unique index if not exists clients_auth_user_id_key on public.clients (auth_user_id) where auth_user_id is not null;
 
+-- Las fichas nuevas ya no guardan contraseña en texto plano (vive hasheada en
+-- Auth): password debe admitir NULL. Idempotente.
+alter table public.admins  alter column password drop not null;
+alter table public.clients alter column password drop not null;
+
 -- ─── 2. Email de Pol ────────────────────────────────────────────────────────
 update public.admins set email = 'glutefactoryy@gmail.com' where id = 'admin-pol';
 
@@ -157,8 +162,21 @@ begin
   v_auth := public.gf_create_auth_user(v_email, p_password);
   select coalesce(jsonb_object_agg(k, p_person->k), '{}'::jsonb) into v_row
     from unnest(v_fields) k where p_person ? k;
+  -- jsonb_populate_record rellena con NULL las columnas ausentes y eso pisa
+  -- los DEFAULT de la tabla: sin esto, created_at/updated_at (NOT NULL)
+  -- hacían fallar la creación (visto en producción 2026-12-23).
   v_row := v_row || jsonb_build_object(
-    'email', v_email, 'auth_user_id', v_auth, 'password_changed', false);
+    'email', v_email, 'auth_user_id', v_auth, 'password_changed', false,
+    'created_at', now(), 'updated_at', now());
+  if p_kind = 'client' then
+    v_row := v_row || jsonb_build_object(
+      'status', coalesce(nullif(v_row->>'status', ''), 'active'),
+      'service_type', coalesce(nullif(v_row->>'service_type', ''), 'full'));
+  else
+    v_row := v_row || jsonb_build_object(
+      'role', coalesce(nullif(v_row->>'role', ''), 'admin'),
+      'last_read', coalesce(v_row->'last_read', '{}'::jsonb));
+  end if;
   execute format(
     'insert into public.%I select * from jsonb_populate_record(null::public.%I, $1)',
     v_table, v_table)

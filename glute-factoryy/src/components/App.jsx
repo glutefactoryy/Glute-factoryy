@@ -4705,7 +4705,7 @@ const AdminManagement = ({ onBack }) => {
     const newAdmin = { id, name: name.trim(), email: cleanEmail, role: "admin", created_by: currentUser.id };
     const created = await requestAdminUsers({ action: "create_admin", admin: newAdmin, password: cleanPassword });
     setCreating(false);
-    if (!created.ok) return alert("No se pudo crear el usuario");
+    if (!created.ok) return alert(`No se pudo crear el usuario${created.error ? ` (${created.error})` : ""}`);
     const savedEmail = cleanEmailOf(created.row?.email) || cleanEmail;
     const savedPassword = cleanPassword;
     setAdmins(p => [...p, { id, name: newAdmin.name, email: savedEmail, role: "admin", password_changed: false }]);
@@ -6925,7 +6925,7 @@ const ANewClient = ({ db, setDb, onDone, prefilled }) => {
       },
     });
     setCreating(false);
-    if (!created.ok) return alert("No se pudo crear a la clienta");
+    if (!created.ok) return alert(`No se pudo crear a la clienta${created.error ? ` (${created.error})` : ""}`);
     const savedEmail = cleanEmailOf(created.row?.email) || cleanEmail;
     const savedPassword = cleanPassword;
     setDb(p=>({
@@ -8209,28 +8209,7 @@ const CheckInForm = ({ client, weekNum, db, setDb, onSaved, existing }) => {
 
 // ─── CheckInSummary (read-only) ───────────────────────────────────────────────
 const CheckInSummary = ({ checkin, weekNum }) => {
-  const handleSaveReport = async (weekNum) => {
-    if (savingReportWeek) return;
-    setSavingReportWeek(weekNum);
-    const res = await requestSaveReportDrive({ clientId: client.id, weekNumber: weekNum });
-    setSavingReportWeek(null);
-    if (res.ok) setSavedReports(prev => ({ ...prev, [weekNum]: res }));
-    else alert(res.notConfigured ? "Drive no está conectado en el servidor. No se ha guardado el reporte." : "No se pudo guardar el reporte en Drive. Inténtalo de nuevo.");
-  };
   const cc = v => !isFinite(parseNum(v)) ? t.textDim : v >= 80 ? t.accent : v >= 50 ? t.warn : t.danger;
-  const handleDelete = async (weekNum, ci) => {
-    if (deletingWeek) return;
-    if (!confirm(`¿Eliminar este check-in de ${client.name}? Se borrará el registro y sus fotos. No se puede deshacer.`)) return;
-    setDeletingWeek(weekNum);
-    const { ok, photosOk } = await deleteCheckinRecord(client.id, weekNum, ci);
-    setDeletingWeek(null);
-    if (!ok) return alert(sbErr("No se pudo eliminar el check-in. Inténtalo de nuevo."));
-    setDb(prev => {
-      const { [weekNum]: _gone, ...rest } = (prev.checkins?.[client.id] || {});
-      return { ...prev, checkins: { ...(prev.checkins || {}), [client.id]: rest } };
-    });
-    if (!photosOk) alert("Check-in eliminado, pero alguna foto no se pudo borrar del almacenamiento.");
-  };
   return (
     <div>
       {/* Compliance grid */}
@@ -8640,6 +8619,14 @@ const ATrackingTab = ({ client, onlyWeekKey }) => {
       return { ...prev, checkins: { ...(prev.checkins || {}), [client.id]: rest } };
     });
     if (!photosOk) alert("Check-in eliminado, pero alguna foto no se pudo borrar del almacenamiento.");
+  };
+  const handleSaveReport = async (weekNum) => {
+    if (savingReportWeek) return;
+    setSavingReportWeek(weekNum);
+    const res = await requestSaveReportDrive({ clientId: client.id, weekNumber: weekNum });
+    setSavingReportWeek(null);
+    if (res.ok) setSavedReports(prev => ({ ...prev, [weekNum]: res }));
+    else alert(res.notConfigured ? "Drive no está conectado en el servidor. No se ha guardado el reporte." : "No se pudo guardar el reporte en Drive. Inténtalo de nuevo.");
   };
   const cc = v => !isFinite(parseNum(v)) ? t.textDim : v >= 80 ? t.accent : v >= 50 ? t.warn : t.danger;
 
