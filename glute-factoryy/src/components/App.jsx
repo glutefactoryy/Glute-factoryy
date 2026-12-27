@@ -421,14 +421,18 @@ const sb = {
       return rows;
     } catch (e) { sb.lastError = { table, status: 0, message: "Sin conexión con la base de datos" }; return null; }
   },
-  async insert(table, data) {
+  async insert(table, data, opts = {}) {
+    // opts.minimal: no pedir la fila de vuelta. Obligatorio en inserts anon
+    // (access_requests/error_logs): anon puede insertar pero no leer, y con
+    // return=representation PostgREST exige SELECT y RLS tumba todo el insert.
     try {
       const r = await fetchWithTimeout(`${SB_URL}/rest/v1/${table}`, {
         method: "POST",
-        headers: { ...sbHeaders(), "Prefer": "return=representation" },
+        headers: { ...sbHeaders(), "Prefer": opts.minimal ? "return=minimal" : "return=representation" },
         body: JSON.stringify(data),
       });
       if (!r.ok) { return sb._fail(table, r.status, await r.text()); }
+      if (opts.minimal) { sb.lastError = null; return true; }
       const rows = await r.json();
       if (Array.isArray(rows) && rows.length === 0) { sb.lastError = { table, status: 404, message: "No se guardó ningún registro" }; return null; }
       sb.lastError = null;
@@ -641,7 +645,7 @@ const logError = async (errorType, errorMessage, context = "", errorStack = "") 
       user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 300) : "",
     };
 
-    const inserted = await sb.insert("error_logs", payload);
+    const inserted = await sb.insert("error_logs", payload, { minimal: true });
     if (!inserted) return;
 
     // Notify all admins (RPC: sin sesión no hay aviso, solo el registro)
@@ -1427,7 +1431,7 @@ const AccessRequestForm = ({ onClose }) => {
       instagram: f.instagram.trim().replace(/^@+/, ""),
       message,
       status: "pending",
-    });
+    }, { minimal: true });
     setSending(false);
     if (!res) return setErr(sbErr("No se pudo enviar tu solicitud. Inténtalo de nuevo."));
     setSent(true);
