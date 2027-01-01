@@ -2589,7 +2589,7 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                     <div style={{ fontSize: 11, color: t.textSub }}>{fmtDateShort(e.date)}</div>
                     {e.note && <div style={{ fontSize: 11, color: t.textSub, fontStyle: "italic", marginTop: 2 }}>“{e.note}”</div>}
                   </div>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, textAlign: "right" }}>{entryLabel(e)}</div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: t.accent, textAlign: "right", maxWidth: "45%", minWidth: 0, overflowWrap: "anywhere" }}>{entryLabel(e)}</div>
                   {!readOnly && (
                     <>
                       <button type="button" aria-label={`Editar ${e.exercise}`}
@@ -2684,9 +2684,9 @@ const RoutineWeightLog = ({ client, entries: rawEntries, routine, structure, set
                 const prevWeek = prevWeekFor(curDay.name, exercise);
                 return (
                   <div key={key} style={{ padding: "10px 0", borderTop: `1px solid ${t.border}` }}>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                      <div style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: t.text }}>{exercise}</div>
-                      {prevWeek && entryLabel(prevWeek) && <div style={{ fontSize: 11, color: t.textSub, whiteSpace: "nowrap" }}>semana anterior: {entryLabel(prevWeek)} · {fmtDateShort(prevWeek.date)}</div>}
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: t.text, lineHeight: 1.45, overflowWrap: "anywhere" }}>{exercise}</div>
+                      {prevWeek && entryLabel(prevWeek) && <div style={{ fontSize: 11, color: t.textSub, marginTop: 3, lineHeight: 1.45, overflowWrap: "anywhere" }}>semana anterior: {entryLabel(prevWeek)} · {fmtDateShort(prevWeek.date)}</div>}
                     </div>
                     {!readOnly && (
                       <>
